@@ -843,6 +843,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
         <input type="file" accept="image/*" id="cobroComprobantes" multiple onchange="previewComprobantesCobro()">
         <div id="cobroComprobantesPrev" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"></div>
       </div>
+      <div id="cobroEnvioPendienteAviso" style="display:none;background:#FFF3CD;border:1px solid var(--ambar);border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:13px;color:#856404"></div>
       <button class="btn btn-p" id="btnGuardarCobro" onclick="guardarPagoCobro()">Reportar pago</button>
     </div>
 
@@ -2482,6 +2483,13 @@ input[type=file]:hover{border-color:var(--azul-m)}
     <p style="font-size:13px;color:#555;margin-bottom:6px">Doc. <strong id="editarSaldoNumero"></strong> — <span id="editarSaldoCliente"></span></p>
     <p style="font-size:12px;color:#888;margin-bottom:14px">Saldo actual: <strong id="editarSaldoActual"></strong>. Escribe el nuevo saldo (puede ser negativo si es un saldo a favor). Este cambio queda registrado con tu nombre y la fecha.</p>
     <div class="field"><label>Nuevo saldo (US$)</label><input type="number" step="0.01" id="editarSaldoNuevoInput"></div>
+    <div class="field"><label>Tipo de ajuste (obligatorio)</label><select id="editarSaldoTipo">
+      <option value="">Selecciona...</option>
+      <option value="nota_credito">Nota de credito / devolucion</option>
+      <option value="correccion">Correccion de error</option>
+      <option value="descuento">Descuento o rebaja comercial (cuenta como descuento sobre la venta)</option>
+      <option value="otro">Otro</option>
+    </select></div>
     <div class="field"><label>Motivo del ajuste (obligatorio)</label><textarea id="editarSaldoMotivo" rows="2" placeholder="Ej: correccion manual solicitada por administracion, ajuste de nota de credito, etc."></textarea></div>
     <div style="display:flex;gap:8px">
       <button class="btn" style="background:var(--azul);color:#fff;font-weight:600" onclick="ejecutarEditarSaldoCxC()">Guardar nuevo saldo</button>
@@ -3659,6 +3667,7 @@ function verDetalleComisionVendedor(id){
 }
 
 function mostrarApp(){
+  setTimeout(function(){ try{ reintentarCobrosEnCola(); }catch(e){ console.log(e); } }, 5000);
   INACT_ULT_GUARDADO=0; registrarActividadInact(); iniciarControlInactividad();
   var verTodos=(VEND.codigo==='00'||VEND.codigo==='01'||VEND.codigo==='20');
   var alcanceApp=alcanceVendedoresVisibles(); // null = sin restriccion (admin), o array de codigos (supervisor)
@@ -3817,8 +3826,11 @@ function verificarLogin(){
       if(tmpC) misClientesNuevos=JSON.parse(tmpC);
     }catch(e){}
 
-    // Limpiar TODO el localStorage - datos en Firebase
+    // Limpiar TODO el localStorage - datos en Firebase (excepto la cola de
+    // cobros que no se pudieron confirmar: esos solo existen en este telefono)
+    var colaCobrosGuardada=null; try{ colaCobrosGuardada=localStorage.getItem(COBROS_COLA_KEY); }catch(e){}
     try{ localStorage.clear(); }catch(e){}
+    try{ if(colaCobrosGuardada) localStorage.setItem(COBROS_COLA_KEY, colaCobrosGuardada); }catch(e){}
     PEDIDOS=[]; VISITAS=[]; CLIENTES=[];
     VEND={codigo:v.id,nombre:v.nombre,zona:v.zona||'',tel:v.tel,clave:v.clave};
     try{ localStorage.setItem('tutim_vend', JSON.stringify(VEND)); }catch(e){}
@@ -3946,6 +3958,7 @@ function goScreen(name){
     }
   }
   if(name==='cobros'){
+    try{ reintentarCobrosEnCola(); }catch(e){ console.log(e); }
     // Historial de tasas BCV: se actualiza desde Firebase y, si cambio algo,
     // se vuelven a rellenar los depositos y las tarjetas de pagos
     var refrescarPorTasas=function(){
@@ -8335,8 +8348,331 @@ function montoOriginalPago(p){
   return Math.round(((p.montoUSD||0)+descuentoRealPago(p))*100)/100;
 }
 
+// ═══ DESCUENTO REAL SOBRE LA BASE (venta sin IVA) ═══
+// La regla de cobro NO cambia (el descuento se sigue aplicando como hasta
+// ahora). Esto solo separa, para los reportes, que parte de cada cobro y de
+// cada descuento corresponde a la BASE (la venta real) y que parte al IVA:
+//  - Sin retencion: el % se aplica al total con IVA -> parte cae sobre el IVA.
+//  - Con retencion, Modo 2: el % se aplica a (total - IVA retenido).
+//  - Con retencion, Modo 1: el % se aplica al total y luego se resta la retencion.
+// En los tres casos, descuento sobre la base = % x base cubierta.
+// Tambien se cuenta lo que se dejo de cobrar al confirmar (saldo pendiente
+// modificado por 01/20 o diferencia borrada) y los ajustes manuales de saldo.
+var IVA_RATIO_ESTANDAR=16/116;   // solo si un documento con IVA no trae su total
+var AJUSTES_SALDO_CXC=[];         // registro de "Editar saldo" (config/ajustes_saldo_cxc)
+var AJUSTES_SALDO_LEIDO_REPORTE=false;
+var TIPOS_AJUSTE_SALDO={
+  descuento:'Descuento o rebaja comercial',
+  nota_credito:'Nota de credito / devolucion',
+  correccion:'Correccion de error',
+  otro:'Otro',
+  sin_tipo:'Sin clasificar (anteriores a este registro)'
+};
+function rB2(x){ return Math.round((x||0)*100)/100; }
+
+// Fraccion del saldo de un documento que es IVA: IVA / total del documento
+function ratioIvaDocCobro(d){
+  var iva=d.iva, neto=d.neto||0;
+  var enBase=null;
+  if(typeof CUENTAS_COBRAR!=='undefined'){
+    for(var k=0;k<CUENTAS_COBRAR.length;k++){ if(CUENTAS_COBRAR[k].numero===d.numero){ enBase=CUENTAS_COBRAR[k]; break; } }
+  }
+  if((iva===undefined||iva===null) && enBase) iva=enBase.iva;
+  if(!(neto>0) && enBase) neto=enBase.neto||0;
+  if(iva===undefined||iva===null) return {r:0, est:false, sinDato:true};
+  if(!(iva>0)) return {r:0, est:false, sinDato:false};
+  if(neto>iva) return {r:iva/neto, est:false, sinDato:false};
+  return {r:IVA_RATIO_ESTANDAR, est:true, sinDato:false};
+}
+
+// Desglose de un pago confirmado entre base e IVA
+function desglosePagoBase(p){
+  var cash=p.montoUSD||0;
+  var desc=Math.max(0, rB2(montoOriginalPago(p)-cash));
+  var S=0, Siva=0, est=false, sinDato=false;
+  (p.documentos||[]).forEach(function(d){
+    var s=d.saldo||0;
+    if(s<=0) return;
+    var ri=ratioIvaDocCobro(d);
+    if(ri.est) est=true;
+    if(ri.sinDato) sinDato=true;
+    S+=s; Siva+=s*ri.r;
+  });
+  var ret=Math.min(Math.max(0, ivaRetenidoDePago(p)||0), Siva);
+  var modo1=(p.modoDescRetencion===1);
+  // Que parte de lo descontado (y de lo pagado en dinero) es IVA
+  var share=0;
+  if(S>0) share=modo1?(Siva/S):((S-ret)>0.009?Math.max(0,Siva-ret)/(S-ret):0);
+  var descIva=desc*share;
+  var ivaCash;
+  if(modo1 && S>0){
+    var f=1-Math.min(p.descuentoPct||0,99.99)/100;
+    ivaCash=Math.max(0, cash-(S-Siva)*f);
+  } else {
+    ivaCash=cash*share;
+  }
+  // Lo que se dejo de cobrar al confirmar: diferencia calculada vs la que
+  // quedo (saldo pendiente modificado por 01/20 o diferencia borrada)
+  var difCalc=rB2((p.montoEsperado||0)-cash);
+  var difFinal=(p.saldoPendienteAjustado!==undefined && p.saldoPendienteAjustado!==null)?p.saldoPendienteAjustado:difCalc;
+  var perdonado=Math.max(0, rB2(difCalc-difFinal));
+  return {
+    cobrado:cash, desc:desc,
+    descIva:rB2(descIva), descBase:rB2(desc-descIva),
+    ivaCash:rB2(ivaCash), baseCash:rB2(cash-ivaCash), ivaRet:rB2(ret),
+    perdonado:perdonado, perdonadoIva:rB2(perdonado*share), perdonadoBase:rB2(perdonado*(1-share)),
+    diferenciaBorrada:!!p.diferenciaBorradaPor,
+    estimado:est, sinDatoIva:sinDato
+  };
+}
+
+// --- Registro de ajustes manuales de saldo ---
+function cargarAjustesSaldoCxC(cb){
+  db.collection('config').doc('ajustes_saldo_cxc').get().then(function(doc){
+    var l=[]; try{ if(doc && doc.exists) l=JSON.parse(doc.data().data||'[]'); }catch(e){}
+    AJUSTES_SALDO_CXC=l; if(cb) cb(l);
+  }).catch(function(){ if(cb) cb(AJUSTES_SALDO_CXC); });
+}
+// "29/11/2026, 5:13:00 p. m." -> "2026-11-29"
+function fechaVEaISO(t){
+  var m=String(t||'').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m?(m[3]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[1]).slice(-2)):'';
+}
+// Ajustes del periodo: los del registro + los "ajusteManual" de documentos
+// actuales que se hicieron antes de que existiera el registro.
+function ajustesSaldoDelPeriodo(desde, hasta, vendSel, alcance){
+  var out=[], vistos={};
+  (AJUSTES_SALDO_CXC||[]).forEach(function(a){ vistos[a.numero+'|'+a.fechaTxt]=true; out.push(a); });
+  (CUENTAS_COBRAR||[]).forEach(function(d){
+    var am=d.ajusteManual;
+    if(!am || vistos[d.numero+'|'+am.fecha]) return;
+    var ri=ratioIvaDocCobro(d);
+    out.push({numero:d.numero, clienteId:d.clienteId, clienteNombre:d.clienteNombre, vendedor:d.vendedor,
+      saldoAnterior:am.saldoAnterior, saldoNuevo:am.saldoNuevo, delta:rB2((am.saldoAnterior||0)-(am.saldoNuevo||0)),
+      tipo:'sin_tipo', motivo:am.motivo, por:am.realizadoPor, fechaTxt:am.fecha, fechaISO:fechaVEaISO(am.fecha), ratioIva:ri.r, legado:true});
+  });
+  return out.filter(function(a){
+    var f=a.fechaISO||'';
+    if(desde && f<desde) return false;
+    if(hasta && f>hasta) return false;
+    if(vendSel && vendSel!=='todos' && (a.vendedor||'??')!==vendSel) return false;
+    if(alcance && alcance.indexOf(a.vendedor||'??')<0) return false;
+    return true;
+  });
+}
+// Rebaja (+) o aumento (-) de saldo de un ajuste, y su parte sobre la base
+function baseDeAjusteSaldo(a){
+  var delta=a.delta!==undefined?a.delta:rB2((a.saldoAnterior||0)-(a.saldoNuevo||0));
+  var ratio=(a.ratioIva!==undefined&&a.ratioIva!==null)?a.ratioIva:0;
+  return {delta:delta, base:rB2(delta*(1-ratio)), iva:rB2(delta*ratio)};
+}
+// Resumen de un conjunto de pagos + ajustes para "descuento real sobre la base"
+function resumenBaseCobros(pagos, ajustes){
+  var t={cobrado:0, desc:0, descBase:0, descIva:0, ivaCash:0, baseCash:0, ivaRet:0, perdonado:0, perdonadoBase:0,
+    ajDescBase:0, ajDesc:0, ajPorTipo:{}, estimados:0, sinDato:0, pagos:0};
+  (pagos||[]).forEach(function(p){
+    var g=desglosePagoBase(p);
+    t.pagos++; t.cobrado+=g.cobrado; t.desc+=g.desc; t.descBase+=g.descBase; t.descIva+=g.descIva;
+    t.ivaCash+=g.ivaCash; t.baseCash+=g.baseCash; t.ivaRet+=g.ivaRet;
+    t.perdonado+=g.perdonado; t.perdonadoBase+=g.perdonadoBase;
+    if(g.estimado) t.estimados++;
+    if(g.sinDatoIva) t.sinDato++;
+  });
+  (ajustes||[]).forEach(function(a){
+    var b=baseDeAjusteSaldo(a), tipo=a.tipo||'sin_tipo';
+    if(!t.ajPorTipo[tipo]) t.ajPorTipo[tipo]={n:0, delta:0, base:0};
+    t.ajPorTipo[tipo].n++; t.ajPorTipo[tipo].delta+=b.delta; t.ajPorTipo[tipo].base+=b.base;
+    if(tipo==='descuento' && b.delta>0){ t.ajDesc+=b.delta; t.ajDescBase+=b.base; }
+  });
+  t.descRealBase=t.descBase+t.perdonadoBase+t.ajDescBase;
+  t.ventaBase=t.baseCash+t.descRealBase;   // la base vendida "a precio lleno"
+  t.pctRealBase=t.ventaBase>0?Math.round(t.descRealBase/t.ventaBase*1000)/10:0;
+  t.pctDescBase=(t.baseCash+t.descBase)>0?Math.round(t.descBase/(t.baseCash+t.descBase)*1000)/10:0;
+  return t;
+}
+function fm2(x){ return formatearNumeroConMiles(x||0,2); }
+var RB_CTX={pagos:[], ajustes:[], periodo:''};  // datos del ultimo reporte, para el detalle
+function htmlResumenBaseCobros(t){
+  var fila=function(clave, lbl, val, color, sub){
+    return '<div class="rb-fila" onclick="verDetalleBase(\''+clave+'\')" title="Ver detalle" style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--borde);font-size:12px;cursor:pointer"><span>'+lbl+(sub?'<div style="font-size:10px;color:#999">'+sub+'</div>':'')+'</span><span style="display:flex;align-items:center;gap:6px;white-space:nowrap"><strong style="text-align:right'+(color?';color:'+color:'')+'">'+val+'</strong><span style="color:#bbb;font-size:14px">›</span></span></div>';
+  };
+  var metrica=function(clave, num, lbl, color){
+    return '<div class="metric" onclick="verDetalleBase(\''+clave+'\')" title="Ver detalle" style="cursor:pointer"><div class="num" style="font-size:16px'+(color?';color:'+color:'')+'">'+num+'</div><div class="lbl">'+lbl+' ›</div></div>';
+  };
+  var h='<div style="font-weight:700;font-size:12px;color:#666;margin:14px 0 6px">Sobre la base (venta sin IVA) <span style="font-weight:400;color:#999">· toca una linea para ver el detalle</span></div>'+
+    '<div class="metrics" style="grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:8px">'+
+      metrica('descReal','$'+fm2(t.descRealBase),'Descuento REAL sobre la base ('+t.pctRealBase+'% de la venta base)','var(--rojo)')+
+      metrica('ventaBase','$'+fm2(t.ventaBase),'Venta base cubierta (sin IVA, a precio lleno)')+
+    '</div>'+
+    fila('baseCash','Cobrado sin IVA (base que entro en dinero)', '$'+fm2(t.baseCash), 'var(--verde)')+
+    fila('descBase','Descuento por % sobre la base', '-$'+fm2(t.descBase)+' ('+t.pctDescBase+'%)', 'var(--rojo)')+
+    fila('perdonado','Dejado de cobrar al confirmar (parte base)', '-$'+fm2(t.perdonadoBase), 'var(--rojo)', 'Saldo pendiente modificado por 01/20 o diferencia borrada. Total con IVA: $'+fm2(t.perdonado))+
+    fila('aj_descuento','Ajustes manuales tipo "Descuento o rebaja" (parte base)', '-$'+fm2(t.ajDescBase), 'var(--rojo)', 'Total con IVA: $'+fm2(t.ajDesc))+
+    '<div style="font-weight:700;font-size:12px;color:#666;margin:12px 0 6px">IVA</div>'+
+    fila('ivaCash','IVA cobrado en dinero', '$'+fm2(t.ivaCash))+
+    fila('ivaRet','IVA retenido (comprobantes, no es dinero)', '$'+fm2(t.ivaRet))+
+    fila('descIva','Descuento que cayo sobre el IVA', '-$'+fm2(t.descIva), null, 'Parte del "Total en descuentos" que no afecta la venta base');
+  var tipos=Object.keys(t.ajPorTipo);
+  if(tipos.length){
+    h+='<div style="font-weight:700;font-size:12px;color:#666;margin:12px 0 6px">Ajustes manuales de saldo en el periodo</div>';
+    ['descuento','nota_credito','correccion','otro','sin_tipo'].forEach(function(k){
+      var a=t.ajPorTipo[k]; if(!a) return;
+      h+=fila('aj_'+k, TIPOS_AJUSTE_SALDO[k]+' ('+a.n+')', (a.delta>=0?'-$':'+$')+fm2(Math.abs(a.delta)), null, 'Parte base: '+(a.base>=0?'-$':'+$')+fm2(Math.abs(a.base))+(k==='descuento'?' · cuenta como descuento real':' · no cuenta como descuento'));
+    });
+  }
+  var notas=[];
+  if(t.estimados) notas.push(t.estimados+' pago(s) con IVA estimado al 16% (el documento ya no esta en la base con su total)');
+  if(t.sinDato) notas.push(t.sinDato+' pago(s) antiguos sin dato de IVA: se tomaron como si no tuvieran IVA');
+  if(notas.length) h+='<div style="font-size:11px;color:#888;margin-top:6px">'+notas.join(' · ')+'</div>';
+  return h;
+}
+
+// ═══ Detalle de cada linea de "Sobre la base" (ver, imprimir, Excel) ═══
+var RB_DETALLE_ACTUAL=null;
+function fmtFechaRB(f){ var s=String(f||''); return (s.length>=10&&s.charAt(4)==='-')?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):s; }
+function construirDetalleBase(clave){
+  var titulos={
+    descReal:'Descuento REAL sobre la base', ventaBase:'Venta base cubierta (sin IVA, a precio lleno)',
+    baseCash:'Cobrado sin IVA', descBase:'Descuento por % sobre la base', perdonado:'Dejado de cobrar al confirmar',
+    ivaCash:'IVA cobrado en dinero', ivaRet:'IVA retenido (comprobantes)', descIva:'Descuento que cayo sobre el IVA'
+  };
+  var pagos=(RB_CTX.pagos||[]).slice().sort(function(a,b){ return (a.fecha||'')<(b.fecha||'')?-1:((a.fecha||'')>(b.fecha||'')?1:0); });
+  var ajustes=(RB_CTX.ajustes||[]).slice().sort(function(a,b){ return (a.fechaISO||'')<(b.fechaISO||'')?-1:((a.fechaISO||'')>(b.fechaISO||'')?1:0); });
+  var d={titulo:'', cols:[], filas:[], totales:null, nota:''};
+  var docsTxt=function(p){ return (p.documentos||[]).map(function(x){ return x.numero; }).join(', '); };
+  var vendTxt=function(v){ return 'VEND '+(v||'??'); };
+  var modoTxt=function(p){ return p.retencionIVA?(p.modoDescRetencion===1?'Modo 1':'Modo 2'):'Sin ret.'; };
+  // --- Lineas de ajustes manuales por tipo ---
+  if(clave.indexOf('aj_')===0){
+    var tipo=clave.slice(3);
+    d.titulo='Ajustes manuales: '+(TIPOS_AJUSTE_SALDO[tipo]||tipo);
+    d.cols=['Fecha','Documento','Cliente','Vendedor','Saldo anterior','Saldo nuevo','Rebaja (+) / aumento (-)','Parte base','Motivo','Realizado por'];
+    d.num=[4,5,6,7];
+    var tD=0, tB=0;
+    ajustes.filter(function(a){ return (a.tipo||'sin_tipo')===tipo; }).forEach(function(a){
+      var b=baseDeAjusteSaldo(a); tD+=b.delta; tB+=b.base;
+      d.filas.push([(a.fechaISO?fmtFechaRB(a.fechaISO):(a.fechaTxt||'')), a.numero, a.clienteNombre||a.clienteId||'', vendTxt(a.vendedor), a.saldoAnterior, a.saldoNuevo, b.delta, b.base, a.motivo||'', a.por||'']);
+    });
+    d.totales=['TOTAL','','','','','',rB2(tD),rB2(tB),'',''];
+    d.nota=tipo==='descuento'?'Cuentan como descuento real sobre la base (solo las rebajas).':'No cuentan como descuento.';
+    return d;
+  }
+  d.titulo=titulos[clave]||clave;
+  var base=['Fecha','Vendedor','Cliente','Documentos','Retencion','Cobrado'];
+  var conMonto=function(cols, fn, filtro){
+    d.cols=base.concat(cols);
+    d.num=[5]; for(var c=0;c<cols.length;c++) d.num.push(6+c);
+    var tot=[0]; for(var c2=0;c2<cols.length;c2++) tot.push(0);
+    pagos.forEach(function(p){
+      var g=desglosePagoBase(p);
+      var vals=fn(g,p);
+      if(filtro && !filtro(g,vals)) return;
+      tot[0]+=g.cobrado; for(var k=0;k<vals.length;k++) tot[k+1]+=vals[k];
+      d.filas.push([fmtFechaRB(p.fecha), vendTxt(p.vendedor), p.clienteNombre||p.clienteId||'', docsTxt(p), modoTxt(p), rB2(g.cobrado)].concat(vals.map(rB2)));
+    });
+    d.totales=['TOTAL','','','','',rB2(tot[0])].concat(tot.slice(1).map(rB2));
+  };
+  var mayor0=function(i){ return function(g,v){ return Math.abs(v[i])>0.009; }; };
+  if(clave==='baseCash') conMonto(['IVA en dinero','Cobrado sin IVA'], function(g){ return [g.ivaCash, g.baseCash]; });
+  else if(clave==='descBase') conMonto(['% dcto.','Descuento total','Sobre IVA','Sobre la base'], function(g,p){ return [p.descuentoPct||0, g.desc, g.descIva, g.descBase]; }, mayor0(3));
+  else if(clave==='perdonado') conMonto(['Dif. calculada','Dif. que quedo','Dejado de cobrar','Parte base'], function(g,p){
+      var dc=rB2((p.montoEsperado||0)-(p.montoUSD||0));
+      var df=(p.saldoPendienteAjustado!==undefined&&p.saldoPendienteAjustado!==null)?p.saldoPendienteAjustado:dc;
+      return [dc, df, g.perdonado, g.perdonadoBase]; }, mayor0(2));
+  else if(clave==='ivaCash') conMonto(['IVA en dinero'], function(g){ return [g.ivaCash]; }, mayor0(0));
+  else if(clave==='ivaRet') conMonto(['IVA retenido'], function(g){ return [g.ivaRet]; }, mayor0(0));
+  else if(clave==='descIva') conMonto(['Descuento total','Sobre IVA'], function(g){ return [g.desc, g.descIva]; }, mayor0(1));
+  else if(clave==='descReal' || clave==='ventaBase'){
+    var esVenta=(clave==='ventaBase');
+    d.cols=['Fecha','Origen','Vendedor','Cliente','Documentos'].concat(esVenta?['Cobrado sin IVA','Dcto. % s/base','Dejado de cobrar (base)','Ajuste dcto. (base)','Venta base']:['Dcto. % s/base','Dejado de cobrar (base)','Ajuste dcto. (base)','Descuento real']);
+    d.num=esVenta?[5,6,7,8,9]:[5,6,7,8];
+    var T=esVenta?[0,0,0,0,0]:[0,0,0,0];
+    pagos.forEach(function(p){
+      var g=desglosePagoBase(p);
+      var v=esVenta?[g.baseCash,g.descBase,g.perdonadoBase,0,g.baseCash+g.descBase+g.perdonadoBase]:[g.descBase,g.perdonadoBase,0,g.descBase+g.perdonadoBase];
+      if(!esVenta && Math.abs(v[3])<0.009) return;
+      for(var k=0;k<v.length;k++) T[k]+=v[k];
+      d.filas.push([fmtFechaRB(p.fecha),'Cobro',vendTxt(p.vendedor),p.clienteNombre||p.clienteId||'',docsTxt(p)].concat(v.map(rB2)));
+    });
+    ajustes.filter(function(a){ return a.tipo==='descuento'; }).forEach(function(a){
+      var b=baseDeAjusteSaldo(a); if(!(b.delta>0)) return;
+      var v=esVenta?[0,0,0,b.base,b.base]:[0,0,b.base,b.base];
+      for(var k=0;k<v.length;k++) T[k]+=v[k];
+      d.filas.push([(a.fechaISO?fmtFechaRB(a.fechaISO):(a.fechaTxt||'')),'Ajuste manual',vendTxt(a.vendedor),a.clienteNombre||a.clienteId||'',a.numero].concat(v.map(rB2)));
+    });
+    d.totales=['TOTAL','','','',''].concat(T.map(rB2));
+  }
+  return d;
+}
+function verDetalleBase(clave){
+  var d=construirDetalleBase(clave);
+  RB_DETALLE_ACTUAL=d;
+  var m=document.getElementById('mDetalleBase');
+  if(!m){
+    m=document.createElement('div');
+    m.className='modal-bg'; m.id='mDetalleBase'; m.style.zIndex='260';
+    m.innerHTML='<div class="modal" style="max-width:980px">'+
+      '<h3 id="dbTitulo" style="color:var(--azul);margin-bottom:2px"></h3>'+
+      '<div id="dbSub" style="font-size:12px;color:#888;margin-bottom:10px"></div>'+
+      '<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">'+
+        '<button class="btn btn-s btn-sm" onclick="imprimirDetalleBase()">🖨 Imprimir</button>'+
+        '<button class="btn btn-s btn-sm" onclick="excelDetalleBase()">Excel</button>'+
+        '<button class="btn btn-s btn-sm" onclick="cerrarModal(\'mDetalleBase\')">Cerrar</button>'+
+      '</div>'+
+      '<div id="dbTabla" style="overflow-x:auto"></div></div>';
+    m.addEventListener('click', function(ev){ if(ev.target===m) cerrarModal('mDetalleBase'); });
+    document.body.appendChild(m);
+  }
+  document.getElementById('dbTitulo').textContent=d.titulo;
+  document.getElementById('dbSub').textContent=(RB_CTX.periodo||'')+' · '+d.filas.length+' registro(s)'+(d.nota?' · '+d.nota:'');
+  document.getElementById('dbTabla').innerHTML=htmlTablaDetalleBase(d);
+  m.classList.add('open');
+}
+function htmlTablaDetalleBase(d){
+  if(!d.filas.length) return '<div style="color:#aaa;font-size:13px;text-align:center;padding:16px">Sin movimientos en este periodo</div>';
+  var esNum=function(i){ return (d.num||[]).indexOf(i)>=0; };
+  var celda=function(v,i,tag,extra){
+    var txt=(typeof v==='number')?formatearNumeroConMiles(v,2):escUbic(v);
+    return '<'+tag+' style="padding:5px 6px;border-bottom:1px solid #e5e5e5;'+(esNum(i)?'text-align:right;white-space:nowrap;':'')+(extra||'')+'">'+txt+'</'+tag+'>';
+  };
+  var h='<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'+d.cols.map(function(c,i){ return celda(c,i,'th','background:#f3f4f8;font-weight:700;'); }).join('')+'</tr></thead><tbody>';
+  d.filas.forEach(function(f){ h+='<tr>'+f.map(function(v,i){ return celda(v,i,'td'); }).join('')+'</tr>'; });
+  if(d.totales) h+='<tr>'+d.totales.map(function(v,i){ return celda(v,i,'td','font-weight:700;border-top:2px solid #999;'); }).join('')+'</tr>';
+  return h+'</tbody></table>';
+}
+function imprimirDetalleBase(){
+  var d=RB_DETALLE_ACTUAL; if(!d) return;
+  var html='<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+escUbic(d.titulo)+'</title>'+
+    '<style>body{font-family:Arial,sans-serif;margin:16px;color:#222}h2{margin:0 0 4px;font-size:16px}.s{font-size:11px;color:#666;margin-bottom:10px}table{font-size:10px}@page{size:landscape;margin:10mm}</style></head><body>'+
+    '<h2>'+escUbic(d.titulo)+'</h2><div class="s">'+escUbic((RB_CTX.periodo||'')+' · '+d.filas.length+' registro(s)'+(d.nota?' · '+d.nota:'')+' · Impreso el '+new Date().toLocaleString('es-VE'))+'</div>'+
+    htmlTablaDetalleBase(d)+'</body></html>';
+  var fr=document.getElementById('dbPrintFrame');
+  if(fr) fr.parentNode.removeChild(fr);
+  fr=document.createElement('iframe');
+  fr.id='dbPrintFrame';
+  fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(fr);
+  var w=fr.contentWindow;
+  w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(function(){ try{ w.focus(); w.print(); }catch(e){ toast('No se pudo abrir la impresion'); } }, 250);
+}
+function excelDetalleBase(){
+  var d=RB_DETALLE_ACTUAL; if(!d) return;
+  if(typeof XLSX==='undefined'){ toast('Excel no disponible'); return; }
+  var filas=[[d.titulo],[RB_CTX.periodo||''],[],d.cols].concat(d.filas);
+  if(d.totales) filas.push(d.totales);
+  var wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(filas);
+  ws['!cols']=d.cols.map(function(){ return {wch:16}; });
+  XLSX.utils.book_append_sheet(wb, ws, 'Detalle');
+  XLSX.writeFile(wb, 'detalle_'+d.titulo.replace(/[^A-Za-z0-9]+/g,'_').toLowerCase()+'.xlsx');
+  toast('Excel generado');
+}
+
 function generarReporteCobrosDescuentos(){
   if(!TB_SERIE_LEIDA || !TB_DIAS_LEIDO){ cargarSerieBinance(function(){ cargarTasasBinanceDias(function(){ generarReporteCobrosDescuentos(); }); }); return; }
+  // Registro de ajustes manuales de saldo: se relee en cada reporte
+  if(!AJUSTES_SALDO_LEIDO_REPORTE){ cargarAjustesSaldoCxC(function(){ AJUSTES_SALDO_LEIDO_REPORTE=true; generarReporteCobrosDescuentos(); }); return; }
+  AJUSTES_SALDO_LEIDO_REPORTE=false;
   var cont=document.getElementById('rptCobrosDescuentos');
   cont.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Cargando pagos...</div>';
   var alcanceRptCob=alcanceVendedoresVisibles();
@@ -8353,7 +8689,8 @@ function generarReporteCobrosDescuentos(){
       return true;
     });
     var periodoTxt=desde?(desde===hasta?desde:('Del '+desde+' al '+hasta)):'Todo el periodo';
-    ULTIMO_REPORTE_COBROS_DESCUENTOS={lista:lista, periodo:periodoTxt};
+    var ajustesPeriodo=ajustesSaldoDelPeriodo(desde, hasta, vendSelCob, alcanceRptCob);
+    ULTIMO_REPORTE_COBROS_DESCUENTOS={lista:lista, periodo:periodoTxt, ajustes:ajustesPeriodo};
 
     if(lista.length===0){
       cont.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Sin pagos confirmados en este periodo</div>';
@@ -8408,6 +8745,9 @@ function generarReporteCobrosDescuentos(){
       '<div class="metric"><div class="num" style="font-size:18px">'+(dpTotal?dpTotal.dias+' d':'-')+'</div><div class="lbl">Dias prom. de cobro (ponderado por $ cobrado)</div></div>'+
     '</div>';
 
+    RB_CTX={pagos:lista, ajustes:ajustesPeriodo, periodo:periodoTxt};
+    var resumenBaseTotal=resumenBaseCobros(lista, ajustesPeriodo);
+    html+=htmlResumenBaseCobros(resumenBaseTotal);
     html+='<div style="font-weight:700;font-size:12px;color:#666;margin:10px 0 6px">Por moneda de pago</div>';
     ['bs','divisas','mixto'].forEach(function(k){
       var m=porMoneda[k]; if(!m) return;
@@ -8426,9 +8766,11 @@ function generarReporteCobrosDescuentos(){
     for(var i=0;i<vidsCob.length;i++){
       var d=porVendCob[vidsCob[i]];
       var pctSobreOriginal=d.original>0?(Math.round(d.descuentoMonto/d.original*1000)/10):0;
+      var rbV=resumenBaseCobros(d.lista, ajustesPeriodo.filter(function(a){ return (a.vendedor||'??')===vidsCob[i]; }));
       html+='<div class="cv-vend-row" data-v="'+escUbic(vidsCob[i])+'" onclick="abrirCobrosVendedor(this.getAttribute(&quot;data-v&quot;))" title="Ver el detalle de cobros de este vendedor">'+
         '<div><strong style="font-size:13px">VEND '+escUbic(vidsCob[i])+' - '+escUbic(d.nombre)+'</strong><div style="font-size:11px;color:#888">'+d.pagos+' pago'+(d.pagos!==1?'s':'')+(function(){ var dv=diasPromPonderado(d.lista), ds=diasPromSimple(d.lista); return dv?' · dias prom.: '+ds+' d simple / '+dv.dias+' d ponderado':''; })()+'</div><div class="cv-vend-go">Ver detalle ›</div></div>'+
-        '<div style="text-align:right"><strong style="font-size:14px;color:var(--verde)">$'+formatearNumeroConMiles(d.cobrado,2)+'</strong><div style="font-size:11px;color:var(--rojo)">-$'+formatearNumeroConMiles(d.descuentoMonto,2)+' dcto. ('+pctSobreOriginal+'% del original)</div>'+(d.descDiv>0?'<div style="font-size:10px;color:#888">de ese dcto., $'+formatearNumeroConMiles(d.descDiv,2)+' en divisas'+(d.eqBase>0?' (equivale a '+(Math.round(d.eqMonto/d.eqBase*1000)/10)+'% en Bs a BCV)':'')+'</div>':'')+'</div>'+
+        '<div style="text-align:right"><strong style="font-size:14px;color:var(--verde)">$'+formatearNumeroConMiles(d.cobrado,2)+'</strong><div style="font-size:11px;color:var(--rojo)">-$'+formatearNumeroConMiles(d.descuentoMonto,2)+' dcto. ('+pctSobreOriginal+'% del original)</div>'+(d.descDiv>0?'<div style="font-size:10px;color:#888">de ese dcto., $'+formatearNumeroConMiles(d.descDiv,2)+' en divisas'+(d.eqBase>0?' (equivale a '+(Math.round(d.eqMonto/d.eqBase*1000)/10)+'% en Bs a BCV)':'')+'</div>':'')+
+        '<div style="font-size:11px;color:var(--azul);font-weight:600">Dcto. real s/base: -$'+formatearNumeroConMiles(rbV.descRealBase,2)+' ('+rbV.pctRealBase+'%)</div>'+'</div>'+
       '</div>';
     }
 
@@ -8606,7 +8948,7 @@ function abrirCobrosVendedor(vid){
     });
     var dd=docs.map(function(d){ return d.dias; }).filter(function(x){ return x!==null; });
     var pend=(p.montoAbonado!==undefined&&p.montoAbonado!==null&&p.sumaDocsOriginal!==undefined&&p.sumaDocsOriginal!==null)?Math.round((p.sumaDocsOriginal-p.montoAbonado)*100)/100:0;
-    return {diasPago:diasCobroPago(p), pend:pend>0.01?pend:0, moneda:monedaPago(p), eq:descEquivBCVPago(p), tb:tasaBinancePago(p), id:p.id, fecha:p.fecha, clienteId:p.clienteId, cliente:p.clienteNombre||String(p.clienteId||''), cobrado:p.montoUSD||0, original:original, desc:desc,
+    return {raw:p, g:desglosePagoBase(p), diasPago:diasCobroPago(p), pend:pend>0.01?pend:0, moneda:monedaPago(p), eq:descEquivBCVPago(p), tb:tasaBinancePago(p), id:p.id, fecha:p.fecha, clienteId:p.clienteId, cliente:p.clienteNombre||String(p.clienteId||''), cobrado:p.montoUSD||0, original:original, desc:desc,
       pct:p.descuentoPct||0, docs:docs, docsRaw:(p.documentos||[]), diasMax:dd.length?Math.max.apply(null,dd):-1, diasLista:dd};
   });
   document.getElementById('cvTitulo').textContent='VEND '+vid+(CVD.nombre?' - '+CVD.nombre:'');
@@ -8643,11 +8985,23 @@ function cvRender(){
   var promS=diasPromSimple(v.map(function(x){ return {documentos:x.docsRaw, fecha:x.fecha, montoUSD:x.cobrado}; }));
   var pctD=orig>0?Math.round(desc/orig*1000)/10:0;
   var pctC=cobrado>0?Math.round(desc/cobrado*1000)/10:0;
+  var qAj=(document.getElementById('cvBuscar').value||'').trim().toLowerCase();
+  var ajV=(ULTIMO_REPORTE_COBROS_DESCUENTOS.ajustes||[]).filter(function(a){
+    if((a.vendedor||'??')!==CVD.vid) return false;
+    if(!qAj) return true;
+    return String(a.clienteNombre||'').toLowerCase().indexOf(qAj)>=0 || String(a.clienteId||'').toLowerCase().indexOf(qAj)>=0 || String(a.numero||'').toLowerCase().indexOf(qAj)>=0;
+  });
+  var rbCv=resumenBaseCobros(v.map(function(x){ return x.raw; }), ajV);
   var st=function(n,l,c){ return '<div class="dsp-stat"><div class="n"'+(c?' style="color:'+c+'"':'')+'>'+n+'</div><div class="l">'+l+'</div></div>'; };
   document.getElementById('cvStats').innerHTML=
     st('$'+formatearNumeroConMiles(cobrado,2),'Total cobrado','var(--verde)')+
     st('$'+formatearNumeroConMiles(desc,2),'Descuentos otorgados ('+pctD+'% del original)','var(--rojo)')+
     st(pctC+'%','Descuento sobre lo cobrado','var(--rojo)')+
+    st('$'+formatearNumeroConMiles(rbCv.descRealBase,2),'Descuento REAL sobre la base ('+rbCv.pctRealBase+'% de $'+formatearNumeroConMiles(rbCv.ventaBase,2)+' vendidos sin IVA)','var(--azul)')+
+    st('$'+formatearNumeroConMiles(rbCv.baseCash,2),'Cobrado sin IVA','var(--verde)')+
+    st('$'+formatearNumeroConMiles(rbCv.ivaCash,2)+' / $'+formatearNumeroConMiles(rbCv.ivaRet,2),'IVA en dinero / IVA retenido')+
+    (rbCv.perdonado>0.009?st('$'+formatearNumeroConMiles(rbCv.perdonado,2),'Dejado de cobrar al confirmar (base $'+formatearNumeroConMiles(rbCv.perdonadoBase,2)+')','var(--rojo)'):'')+
+    (rbCv.ajDesc>0.009?st('$'+formatearNumeroConMiles(rbCv.ajDesc,2),'Ajustes manuales tipo descuento (base $'+formatearNumeroConMiles(rbCv.ajDescBase,2)+')','var(--rojo)'):'')+
     st(v.length,'Pagos')+st(ndocs,'Documentos')+st(promS===null?'-':promS+' d','Dias prom. de cobro (simple)')+st(prom===null?'-':prom+' d','Dias prom. de cobro (ponderado por $ cobrado)');
   var mg={bs:{c:0,d:0,o:0,eb:0,em:0},divisas:{c:0,d:0,o:0,eb:0,em:0},mixto:{c:0,d:0,o:0,eb:0,em:0}};
   v.forEach(function(p){ var g=mg[p.moneda]||mg.bs; g.c+=p.cobrado; g.d+=p.desc; g.o+=p.cobrado+p.desc; if(p.eq!==null&&p.eq!==undefined){ g.eb+=p.cobrado+p.desc; g.em+=(p.cobrado+p.desc)*p.eq/100; } });
@@ -8662,7 +9016,8 @@ function cvRender(){
   var colorDias=function(d){ return d===null?'#bbb':(d>60?'var(--rojo)':(d>30?'var(--ambar)':'var(--verde)')); };
   cont.innerHTML=v.map(function(p){
     var money='<div class="cob">$'+formatearNumeroConMiles(p.cobrado,2)+'</div>'+
-      (p.desc>0?'<div class="dsc">-$'+formatearNumeroConMiles(p.desc,2)+(p.pct?' · '+p.pct+'%':'')+'</div><div class="org">de $'+formatearNumeroConMiles(p.original,2)+'</div>':'<div class="sin">Sin descuento</div>');
+      (p.desc>0?'<div class="dsc">-$'+formatearNumeroConMiles(p.desc,2)+(p.pct?' · '+p.pct+'%':'')+'</div><div class="org">de $'+formatearNumeroConMiles(p.original,2)+'</div><div class="org">base -$'+formatearNumeroConMiles(p.g.descBase,2)+' · IVA -$'+formatearNumeroConMiles(p.g.descIva,2)+'</div>':'<div class="sin">Sin descuento</div>')+
+      (p.g.perdonado>0.009?'<div class="dsc">Dejado de cobrar al confirmar: -$'+formatearNumeroConMiles(p.g.perdonado,2)+'</div>':'');
     var docs=p.docs.length?
       '<div class="cv-dh"><span>Documento</span><span>Emision</span><span class="r">Dias</span><span class="r">Monto doc.</span></div>'+
       p.docs.map(function(d){
@@ -8675,15 +9030,25 @@ function cvRender(){
 function cvExcel(){
   var v=CVD.vista; if(!v||!v.length){ toast('No hay pagos para exportar'); return; }
   var filas=[['Cobros del vendedor VEND '+CVD.vid+(CVD.nombre?' - '+CVD.nombre:'')],[CVD.periodo],[],
-    ['Fecha de pago','Cliente','Documento','Emision','Dias de cobro','Monto doc.','Cobrado del pago','Descuento $','% Descuento']];
+    ['Fecha de pago','Cliente','Documento','Emision','Dias de cobro','Monto doc.','Cobrado del pago','Descuento $','% Descuento','Cobrado sin IVA','IVA en dinero','IVA retenido','Descuento s/base','Descuento s/IVA','Dejado de cobrar al confirmar']];
   v.forEach(function(p){
-    if(!p.docs.length) filas.push([cvFmtFecha(p.fecha),p.cliente,'','','','',Math.round(p.cobrado*100)/100,p.desc,p.pct+'%']);
+    var g=p.g, extra=[g.baseCash,g.ivaCash,g.ivaRet,g.descBase,g.descIva,g.perdonado];
+    if(!p.docs.length) filas.push([cvFmtFecha(p.fecha),p.cliente,'','','','',Math.round(p.cobrado*100)/100,p.desc,p.pct+'%'].concat(extra));
     p.docs.forEach(function(d,idx){
-      filas.push([cvFmtFecha(p.fecha),p.cliente,d.numero,d.emision,d.dias===null?'':d.dias,Math.round(d.saldo*100)/100,idx===0?Math.round(p.cobrado*100)/100:'',idx===0?p.desc:'',idx===0?p.pct+'%':'']);
+      filas.push([cvFmtFecha(p.fecha),p.cliente,d.numero,d.emision,d.dias===null?'':d.dias,Math.round(d.saldo*100)/100,idx===0?Math.round(p.cobrado*100)/100:'',idx===0?p.desc:'',idx===0?p.pct+'%':''].concat(idx===0?extra:['','','','','','']));
     });
   });
+  var rbX=resumenBaseCobros(v.map(function(x){ return x.raw; }), (ULTIMO_REPORTE_COBROS_DESCUENTOS.ajustes||[]).filter(function(a){ return (a.vendedor||'??')===CVD.vid; }));
+  filas.push([]);
+  filas.push(['Descuento REAL sobre la base', Math.round(rbX.descRealBase*100)/100, rbX.pctRealBase+'% de la venta base']);
+  filas.push(['Venta base cubierta (sin IVA, a precio lleno)', Math.round(rbX.ventaBase*100)/100]);
+  filas.push(['Cobrado sin IVA', Math.round(rbX.baseCash*100)/100]);
+  filas.push(['Descuento por % sobre la base', Math.round(rbX.descBase*100)/100]);
+  filas.push(['Dejado de cobrar al confirmar (parte base / total)', Math.round(rbX.perdonadoBase*100)/100, Math.round(rbX.perdonado*100)/100]);
+  filas.push(['Ajustes manuales tipo descuento (parte base / total)', Math.round(rbX.ajDescBase*100)/100, Math.round(rbX.ajDesc*100)/100]);
+  filas.push(['IVA en dinero / IVA retenido / descuento sobre IVA', Math.round(rbX.ivaCash*100)/100, Math.round(rbX.ivaRet*100)/100, Math.round(rbX.descIva*100)/100]);
   var wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(filas);
-  ws['!cols']=[{wch:13},{wch:34},{wch:12},{wch:12},{wch:12},{wch:13},{wch:16},{wch:13},{wch:12}];
+  ws['!cols']=[{wch:13},{wch:34},{wch:12},{wch:12},{wch:12},{wch:13},{wch:16},{wch:13},{wch:12},{wch:14},{wch:13},{wch:13},{wch:15},{wch:15},{wch:18}];
   XLSX.utils.book_append_sheet(wb,ws,'Cobros vendedor');
   XLSX.writeFile(wb,'cobros_vend_'+CVD.vid+'_'+String(CVD.periodo).replace(/[\/ ]/g,'_')+'.xlsx');
   toast('Excel generado');
@@ -8696,7 +9061,8 @@ function descargarExcelCobrosDescuentos(){
     ['Cobros y Descuentos'],
     [ULTIMO_REPORTE_COBROS_DESCUENTOS.periodo],
     [],
-    ['Fecha','Vendedor','Cliente','Monto Original','% Descuento','Monto Descuento','Monto Cobrado','Forma de pago','Dias de cobro','Pago en','Tasa Binance usada','Desc. equivalente a BCV %']
+    ['Fecha','Vendedor','Cliente','Monto Original','% Descuento','Monto Descuento','Monto Cobrado','Forma de pago','Dias de cobro','Pago en','Tasa Binance usada','Desc. equivalente a BCV %',
+     'Cobrado sin IVA','IVA en dinero','IVA retenido','Descuento s/base','Descuento s/IVA','Dejado de cobrar al confirmar','Dejado de cobrar (parte base)','Modo retencion']
   ];
   for(var i=0;i<lista.length;i++){
     var p=lista[i];
@@ -8712,7 +9078,7 @@ function descargarExcelCobrosDescuentos(){
       etiquetaMonedaPago(monedaPago(p)),
       (function(){ var tb=tasaBinancePago(p); return tb?tb.valor:''; })(),
       (function(){ var e=descEquivBCVPago(p); return e===null?'':e+'%'; })()
-    ]);
+    ].concat((function(){ var g=desglosePagoBase(p); return [g.baseCash,g.ivaCash,g.ivaRet,g.descBase,g.descIva,g.perdonado,g.perdonadoBase,(p.retencionIVA?(p.modoDescRetencion===1?'Modo 1':'Modo 2'):'')+(g.estimado?' (IVA estimado)':'')]; })()));
   }
   filas.push([]);
   var totCobrado=0, totDesc=0, totOriginal=0;
@@ -8729,6 +9095,19 @@ function descargarExcelCobrosDescuentos(){
   filas.push(['Total de descuentos otorgados', Math.round(totDesc*100)/100]);
   filas.push(['Monto original de los documentos', Math.round(totOriginal*100)/100]);
   filas.push(['% que representa el descuento del original', (totOriginal>0?(Math.round(totDesc/totOriginal*1000)/10):0)+'%']);
+  var ajustesXls=ULTIMO_REPORTE_COBROS_DESCUENTOS.ajustes||[];
+  var rbXls=resumenBaseCobros(lista, ajustesXls);
+  filas.push([]);
+  filas.push(['SOBRE LA BASE (VENTA SIN IVA)']);
+  filas.push(['Descuento REAL sobre la base', Math.round(rbXls.descRealBase*100)/100, rbXls.pctRealBase+'% de la venta base']);
+  filas.push(['Venta base cubierta (sin IVA, a precio lleno)', Math.round(rbXls.ventaBase*100)/100]);
+  filas.push(['Cobrado sin IVA (base que entro en dinero)', Math.round(rbXls.baseCash*100)/100]);
+  filas.push(['Descuento por % sobre la base', Math.round(rbXls.descBase*100)/100, rbXls.pctDescBase+'%']);
+  filas.push(['Dejado de cobrar al confirmar: parte base / total con IVA', Math.round(rbXls.perdonadoBase*100)/100, Math.round(rbXls.perdonado*100)/100]);
+  filas.push(['Ajustes manuales tipo descuento: parte base / total con IVA', Math.round(rbXls.ajDescBase*100)/100, Math.round(rbXls.ajDesc*100)/100]);
+  filas.push(['IVA cobrado en dinero', Math.round(rbXls.ivaCash*100)/100]);
+  filas.push(['IVA retenido (comprobantes)', Math.round(rbXls.ivaRet*100)/100]);
+  filas.push(['Descuento que cayo sobre el IVA', Math.round(rbXls.descIva*100)/100]);
   ['bs','divisas','mixto'].forEach(function(k){
     var sub=lista.filter(function(x){ return monedaPago(x)===k; }); if(!sub.length) return;
     var c=0,dm=0,o=0; sub.forEach(function(x){ var og=montoOriginalPago(x); o+=og; c+=x.montoUSD; dm+=Math.max(0,Math.round((og-x.montoUSD)*100)/100); });
@@ -8780,6 +9159,18 @@ function descargarExcelCobrosDescuentos(){
   ws['!cols']=[{wch:12},{wch:22},{wch:30},{wch:14},{wch:12},{wch:14},{wch:14},{wch:18},{wch:13},{wch:11},{wch:16},{wch:18}];
   ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:7}},{s:{r:1,c:0},e:{r:1,c:7}}];
   XLSX.utils.book_append_sheet(wb, ws, 'Cobros y Descuentos');
+  // Hoja con los ajustes manuales de saldo del periodo
+  var filasAj=[['Ajustes manuales de saldo'],[ULTIMO_REPORTE_COBROS_DESCUENTOS.periodo],[],
+    ['Fecha','Documento','Cliente','Vendedor','Tipo','Saldo anterior','Saldo nuevo','Rebaja (+) / aumento (-)','Parte base','Cuenta como descuento','Motivo','Realizado por']];
+  (ULTIMO_REPORTE_COBROS_DESCUENTOS.ajustes||[]).forEach(function(a){
+    var b=baseDeAjusteSaldo(a);
+    filasAj.push([a.fechaTxt||a.fechaISO||'', a.numero, a.clienteNombre||a.clienteId||'', 'VEND '+(a.vendedor||'??'), TIPOS_AJUSTE_SALDO[a.tipo||'sin_tipo']||a.tipo,
+      a.saldoAnterior, a.saldoNuevo, b.delta, b.base, (a.tipo==='descuento'&&b.delta>0)?'Si':'No', a.motivo||'', a.por||'']);
+  });
+  if(filasAj.length===4) filasAj.push(['Sin ajustes manuales en el periodo']);
+  var wsAj=XLSX.utils.aoa_to_sheet(filasAj);
+  wsAj['!cols']=[{wch:20},{wch:12},{wch:30},{wch:10},{wch:28},{wch:13},{wch:13},{wch:16},{wch:12},{wch:12},{wch:40},{wch:24}];
+  XLSX.utils.book_append_sheet(wb, wsAj, 'Ajustes de saldo');
   XLSX.writeFile(wb, 'cobros_descuentos_'+ULTIMO_REPORTE_COBROS_DESCUENTOS.periodo.replace(/[\/ ]/g,'_')+'.xlsx', {cellStyles:true});
   toast('Excel generado');
 }
@@ -17888,33 +18279,64 @@ function confirmarEditarSaldoCxC(numero){
   document.getElementById('editarSaldoActual').textContent='$'+formatearNumeroConMiles(doc.saldo,2);
   document.getElementById('editarSaldoNuevoInput').value=doc.saldo;
   document.getElementById('editarSaldoMotivo').value='';
+  var selTipoAj=document.getElementById('editarSaldoTipo'); if(selTipoAj) selTipoAj.value='';
+  window._editarSaldoVisto=doc.saldo;
   document.getElementById('mEditarSaldoCxC').classList.add('open');
 }
 function ejecutarEditarSaldoCxC(){
   if(!(VEND && (VEND.codigo==='01'||VEND.codigo==='20'))){ cerrarModal('mEditarSaldoCxC'); return; }
   var numero=docCxCEditandoSaldoNumero;
-  var doc=null;
-  for(var i=0;i<CUENTAS_COBRAR.length;i++){ if(CUENTAS_COBRAR[i].numero===numero){ doc=CUENTAS_COBRAR[i]; break; } }
-  if(!doc){ cerrarModal('mEditarSaldoCxC'); toast('El documento ya no existe'); return; }
   var nuevoSaldo=parseFloat(document.getElementById('editarSaldoNuevoInput').value);
   if(isNaN(nuevoSaldo)){ toast('Indica un saldo valido'); return; }
+  var tipo=(document.getElementById('editarSaldoTipo')||{}).value||'';
+  if(!tipo){ toast('Indica el tipo de ajuste'); return; }
   var motivo=document.getElementById('editarSaldoMotivo').value.trim();
   if(!motivo){ toast('El motivo del ajuste es obligatorio'); return; }
-  var saldoAnterior=doc.saldo;
-  doc.saldo=Math.round(nuevoSaldo*100)/100;
-  doc.ajusteManual={
-    saldoAnterior:saldoAnterior, saldoNuevo:doc.saldo, motivo:motivo,
-    realizadoPor:VEND.nombre+' (VEND '+VEND.codigo+')', fecha:new Date().toLocaleString('es-VE')
-  };
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
-  }).then(function(){
+  var saldoVisto=window._editarSaldoVisto;
+  nuevoSaldo=Math.round(nuevoSaldo*100)/100;
+  var ahora=new Date();
+  var fechaTxt=ahora.toLocaleString('es-VE');
+  var fechaISO=ahora.getFullYear()+'-'+String(ahora.getMonth()+1).padStart(2,'0')+'-'+String(ahora.getDate()).padStart(2,'0');
+  var por=VEND.nombre+' (VEND '+VEND.codigo+')';
+  var refCxC=db.collection('config').doc('cuentas_cobrar');
+  var refLog=db.collection('config').doc('ajustes_saldo_cxc');
+  var resultado=null;
+  // Una sola transaccion: saldo FRESCO del documento + registro del ajuste.
+  // Si el saldo cambio desde que se abrio la ventana, no se aplica.
+  var tx=db.runTransaction(function(t){
+    resultado=null;
+    return Promise.all([t.get(refCxC), t.get(refLog)]).then(function(docs){
+      if(!docs[0].exists) throw errorCobroNegocio('No existe la base de cuentas por cobrar en Firebase');
+      var cxc=JSON.parse(docs[0].data().data||'[]');
+      var log=[]; try{ log=docs[1].exists?JSON.parse(docs[1].data().data||'[]'):[]; }catch(e){ log=[]; }
+      var doc=null;
+      for(var i=0;i<cxc.length;i++){ if(cxc[i].numero===numero){ doc=cxc[i]; break; } }
+      if(!doc) throw errorCobroNegocio('El documento '+numero+' ya no existe en la base');
+      if(saldoVisto!==undefined && Math.abs(doc.saldo-saldoVisto)>0.01) throw errorCobroNegocio('El saldo del documento '+numero+' cambio mientras editabas (ahora es $'+formatearNumeroConMiles(doc.saldo,2)+'). No se aplico nada: abrelo de nuevo.');
+      var saldoAnterior=doc.saldo;
+      doc.saldo=nuevoSaldo;
+      doc.ajusteManual={saldoAnterior:saldoAnterior, saldoNuevo:doc.saldo, motivo:motivo, tipo:tipo, realizadoPor:por, fecha:fechaTxt};
+      var cxcAntes=CUENTAS_COBRAR; CUENTAS_COBRAR=cxc;
+      var ri; try{ ri=ratioIvaDocCobro(doc); } finally { CUENTAS_COBRAR=cxcAntes; }
+      log.push({id:'AJ-'+Date.now(), fechaISO:fechaISO, fechaTxt:fechaTxt, numero:numero, clienteId:doc.clienteId, clienteNombre:doc.clienteNombre||'',
+        vendedor:doc.vendedor||'', saldoAnterior:saldoAnterior, saldoNuevo:doc.saldo, delta:Math.round((saldoAnterior-doc.saldo)*100)/100,
+        tipo:tipo, motivo:motivo, por:por, ratioIva:Math.round(ri.r*1000000)/1000000});
+      var iso=ahora.toISOString();
+      t.set(refCxC, {data:JSON.stringify(cxc), actualizado:iso});
+      t.set(refLog, {data:JSON.stringify(log), actualizado:iso});
+      resultado={cxc:cxc, log:log};
+    });
+  });
+  conTiempoLimite(tx, COBRO_TX_TIMEOUT_MS).then(function(){
+    CUENTAS_COBRAR=resultado.cxc;
+    AJUSTES_SALDO_CXC=resultado.log;
     cerrarModal('mEditarSaldoCxC');
     toast('Saldo del documento '+numero+' actualizado');
     renderResumenCxC();
-  }).catch(function(){
-    toast('Error guardando en Firebase, intenta de nuevo');
+  }).catch(function(e){
+    cerrarModal('mEditarSaldoCxC');
+    avisarErrorCobro(e, 'guardar el nuevo saldo');
+    refrescarCxCDesdeFirebase().catch(function(){}).then(function(){ try{ renderResumenCxC(); }catch(e2){} });
   });
 }
 
@@ -18103,10 +18525,17 @@ var VERIF_ULTIMO_DUPLICADOS=[];
 var VERIF_ULTIMO_HUERFANOS=[];
 var VERIF_FILTRO_ACTUAL='todos';
 
-function verificarIntegridadCobros(){
+function verificarIntegridadCobros(cxcYaFresca){
   if(!(VEND && (VEND.codigo==='01'||VEND.codigo==='20'))) return;
   var el=document.getElementById('cxcVerificadorResultado');
   el.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Verificando...</div>';
+  // Se compara contra la base de CxC FRESCA de Firebase, no la del telefono
+  if(cxcYaFresca!==true){
+    refrescarCxCDesdeFirebase().then(function(){ verificarIntegridadCobros(true); }).catch(function(){
+      el.innerHTML='<div style="color:var(--rojo);font-size:13px;text-align:center;padding:12px">Sin conexion con Firebase: no se pudo verificar.</div>';
+    });
+    return;
+  }
   cargarTodosPagosCobranzaFirebase(function(pagos){
     PAGOS_COBRANZA_TODOS=pagos;
 
@@ -18235,26 +18664,30 @@ function reaplicarTodosLosHuerfanos(){
   var huerfanos=(VERIF_ULTIMO_HUERFANOS||[]).filter(function(h){return h.existe;});
   if(huerfanos.length===0){ toast('No hay abonos pendientes por reaplicar'); return; }
   if(!confirm('Vas a reaplicar '+huerfanos.length+' abono(s) de una vez, restando cada monto confirmado del saldo actual de su documento. ¿Confirmas?')) return;
-  var aplicados=0;
-  for(var h=0;h<huerfanos.length;h++){
-    var hf=huerfanos[h];
-    var doc=null;
-    for(var k=0;k<CUENTAS_COBRAR.length;k++){ if(CUENTAS_COBRAR[k].numero===hf.numero){ doc=CUENTAS_COBRAR[k]; break; } }
-    if(!doc) continue;
-    doc.saldoAntesUltimoPago=doc.saldo;
-    doc.saldo=Math.round((doc.saldo-hf.monto)*100)/100;
-    doc.abonadoEnApp=true;
-    aplicados++;
-  }
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
-  }).then(function(){
-    toast(aplicados+' abono(s) reaplicados correctamente');
+  // Saldos con los que se hizo la verificacion: si en Firebase alguno ya
+  // cambio, ese documento se salta (no se resta sobre un saldo distinto).
+  var saldoVisto={};
+  for(var k=0;k<CUENTAS_COBRAR.length;k++) saldoVisto[CUENTAS_COBRAR[k].numero]=CUENTAS_COBRAR[k].saldo;
+  transaccionCxC(function(cxc){
+    var aplicados=0, saltados=[];
+    for(var h=0;h<huerfanos.length;h++){
+      var hf=huerfanos[h], doc=null;
+      for(var j=0;j<cxc.length;j++){ if(cxc[j].numero===hf.numero){ doc=cxc[j]; break; } }
+      if(!doc) continue;
+      if(saldoVisto[hf.numero]===undefined || Math.abs(doc.saldo-saldoVisto[hf.numero])>0.01){ saltados.push(hf.numero); continue; }
+      doc.saldoAntesUltimoPago=doc.saldo;
+      doc.saldo=Math.round((doc.saldo-hf.monto)*100)/100;
+      doc.abonadoEnApp=true;
+      aplicados++;
+    }
+    return {aplicados:aplicados, saltados:saltados};
+  }).then(function(r){
+    toast(r.aplicados+' abono(s) reaplicados correctamente');
+    if(r.saltados.length) alert('Estos documentos no se tocaron porque su saldo cambio desde la verificacion: '+r.saltados.join(', ')+'. Vuelve a verificar.');
     renderResumenCxC();
     verificarIntegridadCobros();
-  }).catch(function(){
-    toast('Error guardando en Firebase, intenta de nuevo');
+  }).catch(function(e){
+    avisarErrorCobro(e, 'reaplicar los abonos');
   });
 }
 
@@ -18284,22 +18717,26 @@ function ejecutarReaplicarAbono(){
   if(!reaplicarAbonoData) return;
   var monto=parseFloat(document.getElementById('reaplicarMonto').value)||0;
   if(monto<=0){ toast('Indica un monto valido'); return; }
-  var doc=null;
-  for(var k=0;k<CUENTAS_COBRAR.length;k++){ if(CUENTAS_COBRAR[k].numero===reaplicarAbonoData.numero){ doc=CUENTAS_COBRAR[k]; break; } }
-  if(!doc){ cerrarModal('mReaplicarAbono'); toast('El documento ya no existe'); return; }
-  doc.saldoAntesUltimoPago=doc.saldo;
-  doc.saldo=Math.round((doc.saldo-monto)*100)/100;
-  doc.abonadoEnApp=true;
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+  var datos=reaplicarAbonoData;
+  // Se aplica sobre el saldo FRESCO de Firebase; si cambio desde que se abrio
+  // la ventana (otro cobro, otra persona), no se aplica y se avisa.
+  transaccionCxC(function(cxc){
+    var doc=null;
+    for(var k=0;k<cxc.length;k++){ if(cxc[k].numero===datos.numero){ doc=cxc[k]; break; } }
+    if(!doc) throw errorCobroNegocio('El documento '+datos.numero+' ya no existe en la base');
+    if(Math.abs(doc.saldo-datos.saldoActual)>0.01) throw errorCobroNegocio('El saldo del documento '+datos.numero+' cambio (ahora es $'+formatearNumeroConMiles(doc.saldo,2)+'). No se aplico nada: vuelve a verificar.');
+    doc.saldoAntesUltimoPago=doc.saldo;
+    doc.saldo=Math.round((doc.saldo-monto)*100)/100;
+    doc.abonadoEnApp=true;
   }).then(function(){
     cerrarModal('mReaplicarAbono');
-    toast('Abono reaplicado al documento '+reaplicarAbonoData.numero);
+    toast('Abono reaplicado al documento '+datos.numero);
     renderResumenCxC();
     verificarIntegridadCobros();
-  }).catch(function(){
-    toast('Error guardando en Firebase, intenta de nuevo');
+  }).catch(function(e){
+    cerrarModal('mReaplicarAbono');
+    avisarErrorCobro(e, 'reaplicar el abono');
+    verificarIntegridadCobros();
   });
 }
 
@@ -18456,6 +18893,7 @@ function filtrarCobroCli(){
 }
 
 function selCobroCli(id){
+  if(cobroEnvioPendiente){ alert('Primero reintenta o descarta el pago que quedo sin confirmar.'); return; }
   cobroClienteSeleccionado=id;
   var c=obtenerClientesConDeuda().find(function(x){return x.id===id;});
   document.getElementById('cobroBusqCli').value='';
@@ -18468,6 +18906,13 @@ function selCobroCli(id){
 }
 
 function limpiarCobroCli(){
+  if(cobroEnvioPendiente){
+    if(!confirm('Hay un pago que no se pudo confirmar en Firebase.\n\nSi lo descartas y no habia llegado, tendras que cargarlo de nuevo. ¿Descartarlo?')) return;
+    cobrosColaQuitar(cobroEnvioPendiente.pago.id);
+    cobroEnvioPendiente=null;
+    ponerAvisoEnvioPendiente('');
+    botonCobro(textoBotonCobroNormal(), false);
+  }
   cobroClienteSeleccionado=null;
   cobroDocsSeleccionados=[];
   document.getElementById('cobroCliSel').classList.add('hidden');
@@ -18711,6 +19156,7 @@ function ivaRetenidoDePago(p){
 }
 
 function editarPagoRechazado(pagoId){
+  if(cobroEnvioPendiente){ alert('Primero reintenta o descarta el pago que quedo sin confirmar en el formulario de cobro.'); return; }
   var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
   if(!pago){ toast('Pago no encontrado'); return; }
   pagoEditandoId=pagoId;
@@ -18748,18 +19194,18 @@ function editarPagoRechazado(pagoId){
 }
 
 function anularPagoRechazado(pagoId){
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
-  if(!pago){ toast('Pago no encontrado'); return; }
-  pago.estado='anulado';
-  guardarPagoCobranzaEnDocVendedor(pago, function(){
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
+  if(!pagoLocal){ toast('Pago no encontrado'); return; }
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoId, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(pago.estado!=='rechazado') throw errorCobroNegocio('Solo se puede anular un pago rechazado (estado actual: '+pago.estado+')');
+    pago.estado='anulado';
+    return pago;
+  }, {tocaCxC:false}).then(function(){
     toast('Pago anulado');
-    cargarTodosPagosCobranzaFirebase(function(pagos){
-      PAGOS_COBRANZA_TODOS=pagos;
-      PAGOS_COBRANZA=pagos;
-      renderPagosPendientesAdmin();
-      renderHistorialCobros();
-      actualizarMetricas();
-    });
+    recargarVistasCobrosAdmin();
+  }).catch(function(e){
+    avisarErrorCobro(e, 'anular el pago');
   });
 }
 
@@ -20254,6 +20700,9 @@ function htmlComprobantesRetencion(urls, tam){
 }
 
 function guardarPagoCobro(){
+  // Si hay un envio que no se pudo confirmar, se reintenta EXACTAMENTE el
+  // mismo pago (mismo ID), no uno nuevo: asi nunca se duplica
+  if(cobroEnvioPendiente){ enviarCobroPreparado(cobroEnvioPendiente, false); return; }
   // Pago en divisas con descuento: se consulta la tasa Binance en este
   // momento para guardarla dentro del cobro (maximo 8 s de espera)
   if(cobroClienteSeleccionado && cobroDepositos.length>0 && cobroDescEsDivisas() && obtenerDescPctCobro()>0){
@@ -20411,77 +20860,68 @@ function guardarPagoCobroInterno(){
     pago.fechaEdicion=new Date().toLocaleString('es-VE');
   }
 
-  var btnG=document.getElementById('btnGuardarCobro');
-  if(btnG){ btnG.disabled=true; btnG.textContent='Subiendo comprobantes...'; }
-
-  var basePath='clientes_nuevos/comprobantes_pago/'+pagoId+'/';
-  var tareas=[];
-  // Al editar un pago rechazado, se conservan los comprobantes ya subidos y
-  // se agregan los nuevos que se hayan adjuntado
-  pago.comprobantesUrls=(esEdicion && pagoOriginal && pagoOriginal.comprobantesUrls)?pagoOriginal.comprobantesUrls.slice():[];
-  cobroComprobantesData.forEach(function(file, idx){
-    tareas.push(subirArchivo(file, basePath+'comprobante_'+Date.now()+'_'+idx).then(function(url){ pago.comprobantesUrls.push(url); }));
-  });
-
-  // Comprobante(s) de retencion de IVA: solo si el pago lleva retencion marcada
-  pago.retencionComprobantesUrls=[];
-  if(pago.retencionIVA){
-    if(esEdicion && pagoOriginal && pagoOriginal.retencionComprobantesUrls) pago.retencionComprobantesUrls=pagoOriginal.retencionComprobantesUrls.slice();
-    cobroRetencionData.forEach(function(file, idx){
-      tareas.push(subirComprobanteRetencion(file, basePath+'retencion_'+Date.now()+'_'+idx).then(function(url){ pago.retencionComprobantesUrls.push(url); }));
-    });
+  // Una misma referencia no puede venir dos veces en el mismo pago
+  var refsPropias=refsDePagoCobro(pago), refsVistas={};
+  for(var rp=0;rp<refsPropias.length;rp++){
+    if(refsVistas[refsPropias[rp].clave]){ alert('La referencia '+refsPropias[rp].referencia+' ('+refsPropias[rp].banco+') esta repetida en este mismo pago. Revisa los depositos.'); return; }
+    refsVistas[refsPropias[rp].clave]=true;
   }
 
-  Promise.all(tareas).then(function(){
-    finalizarGuardadoCobro(pago, true);
+  // 1) Antes de subir nada: se confirma que hay conexion y que ninguna
+  //    referencia bancaria de este pago ya este registrada en otro pago.
+  botonCobro('Verificando referencias...', true);
+  cargarPagosTodosEstricto().then(function(todos){
+    var dups=buscarRefsDuplicadasCobro(pago, todos);
+    if(dups.length){
+      var exactos=dups.filter(function(d){ return d.exacto; });
+      var parciales=dups.filter(function(d){ return !d.exacto; });
+      if(exactos.length && !puedeAprobarPagosCobranza()){
+        botonCobro(textoBotonCobroNormal(), false);
+        alert('No se puede reportar: este deposito ya esta registrado.\n\n'+exactos.map(textoDuplicadoCobro).join('\n')+'\n\nSi crees que es un error, comunicate con administracion.');
+        return;
+      }
+      var msgDup=(exactos.length?'Este deposito YA ESTA REGISTRADO (misma referencia, banco y monto):\n'+exactos.map(textoDuplicadoCobro).join('\n')+'\n\n':'')+
+        (parciales.length?'Misma referencia y banco, pero con otro monto:\n'+parciales.map(textoDuplicadoCobro).join('\n')+'\n\n':'')+
+        '¿Estas seguro de que es un deposito DISTINTO y quieres reportarlo igual?';
+      if(!confirm(msgDup)){ botonCobro(textoBotonCobroNormal(), false); return; }
+      pago.refDuplicadaAutorizada={por:VEND.nombre, codigo:VEND.codigo, fecha:new Date().toLocaleString('es-VE'), claves:dups.map(function(d){ return d.dep.clave; })};
+    }
+    subirComprobantesYEnviar();
   }).catch(function(e){
-    console.log('Error subiendo comprobantes:', e);
-    finalizarGuardadoCobro(pago, false);
-  });
-}
-
-function finalizarGuardadoCobro(pago, docsOk){
-  var idx=-1;
-  for(var i=0;i<PAGOS_COBRANZA.length;i++){ if(PAGOS_COBRANZA[i].id===pago.id){ idx=i; break; } }
-  if(idx>=0) PAGOS_COBRANZA[idx]=pago;
-  else PAGOS_COBRANZA.unshift(pago);
-  var fueEdicion=!!pagoEditandoId;
-
-  // Rebajar el saldo del documento DESDE que se reporta el pago (no esperar
-  // a que un admin lo confirme), para que el mismo documento no se pueda
-  // volver a procesar por error mientras esta pendiente de aprobacion. Si
-  // el pago es rechazado mas adelante, el saldo se restituye (se "libera"
-  // el documento). Si se confirma, aplicarPagoADocumentosCxC ya sabe partir
-  // del saldo actual (no duplica el descuento).
-  var diferenciaProvisional=Math.round((pago.montoEsperado-pago.montoUSD)*100)/100;
-  pago.saldoPendienteAjustado=diferenciaProvisional;
-  aplicarPagoADocumentosCxC(pago, diferenciaProvisional);
-
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
-  }).then(function(){
-    guardarPagoYRenderizar();
-  }).catch(function(){
-    toast('Error guardando el saldo en Firebase, intenta de nuevo');
-    guardarPagoYRenderizar();
+    console.log('Sin conexion verificando referencias:', e);
+    botonCobro(textoBotonCobroNormal(), false);
+    alert('No hay conexion con Firebase (o esta muy lenta). El pago NO se envio.\n\nLos datos del formulario se mantienen: intenta de nuevo cuando tengas internet.');
   });
 
-  function guardarPagoYRenderizar(){
-    // IMPORTANTE: se guarda directamente en el documento de Firebase del
-    // vendedor DUENO del pago (pago.vendedor), no en el del usuario logueado.
-    // Si se guardara en el usuario logueado, un administrador (cuyo PAGOS_COBRANZA
-    // contiene los de TODOS los vendedores) terminaria copiando los pagos de
-    // todos los demas dentro de su propio documento.
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      var btnG=document.getElementById('btnGuardarCobro');
-      if(btnG){ btnG.disabled=false; btnG.textContent='Reportar pago'; }
-      toast(docsOk?(fueEdicion?'Pago corregido y reenviado, queda pendiente de confirmar':'Pago reportado, queda pendiente de confirmar'):'Pago reportado (algunos comprobantes no se subieron)');
-      pagoEditandoId=null;
-      limpiarCobroCli();
-      renderResumenCxC();
-      renderHistorialCobros();
-      actualizarMetricas();
+  // 2) Subir comprobantes (con tiempo limite) y 3) guardar saldo + pago
+  //    juntos en una sola transaccion (ver enviarCobroPreparado).
+  function subirComprobantesYEnviar(){
+    botonCobro('Subiendo comprobantes...', true);
+    var basePath='clientes_nuevos/comprobantes_pago/'+pagoId+'/';
+    var tareas=[];
+    // Al editar un pago rechazado, se conservan los comprobantes ya subidos y
+    // se agregan los nuevos que se hayan adjuntado
+    pago.comprobantesUrls=(esEdicion && pagoOriginal && pagoOriginal.comprobantesUrls)?pagoOriginal.comprobantesUrls.slice():[];
+    cobroComprobantesData.forEach(function(file, idx){
+      tareas.push(subirArchivo(file, basePath+'comprobante_'+Date.now()+'_'+idx).then(function(url){ pago.comprobantesUrls.push(url); }));
+    });
+    // Comprobante(s) de retencion de IVA: solo si el pago lleva retencion marcada
+    pago.retencionComprobantesUrls=[];
+    if(pago.retencionIVA){
+      if(esEdicion && pagoOriginal && pagoOriginal.retencionComprobantesUrls) pago.retencionComprobantesUrls=pagoOriginal.retencionComprobantesUrls.slice();
+      cobroRetencionData.forEach(function(file, idx){
+        tareas.push(subirComprobanteRetencion(file, basePath+'retencion_'+Date.now()+'_'+idx).then(function(url){ pago.retencionComprobantesUrls.push(url); }));
+      });
+    }
+    conTiempoLimite(Promise.all(tareas), COBRO_SUBIDA_TIMEOUT_MS).then(function(){ return true; }, function(e){
+      console.log('Error subiendo comprobantes:', e);
+      return false;
+    }).then(function(docsOk){
+      if(!docsOk) pago.comprobantesIncompletos=true;
+      // Se copia el pago tal como quedo: es lo que se enviara en cada reintento
+      var env={pago:clonarJSON(pago), docsOk:docsOk};
+      cobrosColaAgregar(env);
+      enviarCobroPreparado(env, false);
     });
   }
 }
@@ -21051,13 +21491,16 @@ function confirmarPagoComoModo1(){
   if(pago.estado!=='pendiente'){ cerrarModal('mConfirmarPago'); toast('Este pago ya no esta pendiente (estado: '+pago.estado+')'); return; }
   var d=detectarCuadreModo1(pago);
   if(!d){ toast('Este pago ya no coincide con el Modo 1'); return; }
-  // Con el Modo 1 los documentos quedan saldados: retencion + dinero + descuento = total
-  pago.modoDescRetencion=1;
-  pago.descuentoMonto=d.desc;
-  pago.montoAbonado=pago.sumaDocsOriginal;
-  pago.montoEsperado=pago.montoUSD;
+  // Con el Modo 1 los documentos quedan saldados: retencion + dinero + descuento = total.
+  // Los cambios se aplican dentro de la transaccion (no en la copia local),
+  // para que si falla la conexion el pago no quede a medio modificar.
   cerrarModal('mConfirmarPago');
-  confirmarPagoCobranza(pago.id, 0, 'Cuadre Modo 1 (descuento sobre el total de la factura): pago de $'+formatearNumeroConMiles(pago.montoUSD,2)+' en vez de $'+formatearNumeroConMiles(d.m2,2)+' del Modo 2');
+  confirmarPagoCobranza(pago.id, 0, 'Cuadre Modo 1 (descuento sobre el total de la factura): pago de $'+formatearNumeroConMiles(pago.montoUSD,2)+' en vez de $'+formatearNumeroConMiles(d.m2,2)+' del Modo 2', {
+    modoDescRetencion:1,
+    descuentoMonto:d.desc,
+    montoAbonado:pago.sumaDocsOriginal,
+    montoEsperado:pago.montoUSD
+  });
 }
 
 function mostrarEdicionDiferenciaPago(){
@@ -21087,33 +21530,30 @@ function ejecutarConfirmarPago(){
   confirmarPagoCobranza(pago.id, saldoPendienteDeseado, observacion);
 }
 
-function confirmarPagoCobranza(pagoId, saldoPendienteDeseado, observacionAjuste){
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
-  if(!pago){ toast('Pago no encontrado'); return; }
-  // Solo se confirma un pago pendiente: evita aplicar dos veces el mismo pago
-  if(pago.estado!=='pendiente'){ toast('Este pago ya no esta pendiente (estado: '+pago.estado+')'); return; }
-  pago.estado='confirmado';
-  pago.confirmadoPor=VEND.nombre;
-  pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
-  pago.saldoPendienteAjustado=saldoPendienteDeseado;
-  if(observacionAjuste) pago.observacionAjuste=observacionAjuste;
-  aplicarPagoADocumentosCxC(pago, saldoPendienteDeseado);
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+function confirmarPagoCobranza(pagoId, saldoPendienteDeseado, observacionAjuste, camposExtra){
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
+  if(!pagoLocal){ toast('Pago no encontrado'); return; }
+  // Se trabaja sobre el pago y los saldos FRESCOS de Firebase, en una sola
+  // transaccion: si otro administrador ya lo confirmo o rechazo, no se
+  // aplica dos veces; y no se pisan abonos de otros pagos.
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoId, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(pago.estado!=='pendiente') throw errorCobroNegocio('Este pago ya no esta pendiente (estado: '+pago.estado+')');
+    if(camposExtra) for(var k in camposExtra) pago[k]=camposExtra[k];
+    pago.estado='confirmado';
+    pago.confirmadoPor=VEND.nombre;
+    pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
+    pago.saldoPendienteAjustado=saldoPendienteDeseado;
+    if(observacionAjuste) pago.observacionAjuste=observacionAjuste;
+    aplicarPagoADocumentosCxC(pago, saldoPendienteDeseado);
+    return pago;
   }).then(function(){
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      toast('Pago confirmado');
-      renderResumenCxC();
-      cargarTodosPagosCobranzaFirebase(function(pagos){
-        PAGOS_COBRANZA_TODOS=pagos;
-        PAGOS_COBRANZA=pagos;
-        renderPagosPendientesAdmin();
-        renderHistorialCobros();
-        actualizarMetricas();
-      });
-    });
-  }).catch(function(){ toast('Error guardando en Firebase'); });
+    toast('Pago confirmado');
+    recargarVistasCobrosAdmin();
+  }).catch(function(e){
+    avisarErrorCobro(e, 'confirmar el pago');
+    recargarVistasCobrosAdmin();
+  });
 }
 
 // Permite a 01/20 "perdonar" una diferencia pendiente POSITIVA (que el
@@ -21125,60 +21565,51 @@ function puedeBorrarDiferenciaPago(p){
 }
 
 function borrarDiferenciaPago(pagoId){
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
-  if(!pago){ toast('Pago no encontrado'); return; }
-  aplicarPagoADocumentosCxC(pago, 0);
-  pago.saldoPendienteAjustado=0;
-  pago.diferenciaBorradaPor=VEND.nombre;
-  pago.fechaDiferenciaBorrada=new Date().toLocaleString('es-VE');
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
+  if(!pagoLocal){ toast('Pago no encontrado'); return; }
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoId, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(!(pago.estado==='confirmado' && (pago.saldoPendienteAjustado||0)>0.009)) throw errorCobroNegocio('Este pago ya no tiene una diferencia pendiente que borrar (estado: '+pago.estado+')');
+    aplicarPagoADocumentosCxC(pago, 0);
+    pago.saldoPendienteAjustado=0;
+    pago.diferenciaBorradaPor=VEND.nombre;
+    pago.fechaDiferenciaBorrada=new Date().toLocaleString('es-VE');
+    return pago;
   }).then(function(){
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      toast('Diferencia pendiente borrada');
-      renderResumenCxC();
-      cargarTodosPagosCobranzaFirebase(function(pagos){
-        PAGOS_COBRANZA_TODOS=pagos;
-        PAGOS_COBRANZA=pagos;
-        renderPagosPendientesAdmin();
-        renderHistorialCobros();
-        actualizarMetricas();
-      });
-    });
-  }).catch(function(){ toast('Error guardando en Firebase'); });
+    toast('Diferencia pendiente borrada');
+    recargarVistasCobrosAdmin();
+  }).catch(function(e){
+    avisarErrorCobro(e, 'borrar la diferencia');
+    recargarVistasCobrosAdmin();
+  });
 }
 
 function ejecutarRechazarPago(){
   var motivo=document.getElementById('motivoRechazoPago').value.trim();
   if(!motivo){ toast('Indica el motivo del rechazo'); return; }
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoRechazandoId;});
-  if(!pago){ cerrarModal('mRechazarPago'); return; }
-  if(pago.estado!=='pendiente'){ cerrarModal('mRechazarPago'); toast('Este pago ya no esta pendiente (estado: '+pago.estado+')'); return; }
-  pago.estado='rechazado';
-  pago.motivoRechazo=motivo;
-  pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
-  // El reporte ya habia rebajado el saldo provisionalmente; al rechazar, se
-  // libera el documento devolviendole el saldo que tenia antes del reporte.
-  revertirPagoEnDocumentosCxC(pago);
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoRechazandoId;});
+  if(!pagoLocal){ cerrarModal('mRechazarPago'); return; }
+  if(pagoLocal.estado!=='pendiente'){ cerrarModal('mRechazarPago'); toast('Este pago ya no esta pendiente (estado: '+pagoLocal.estado+')'); return; }
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoLocal.id, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(pago.estado!=='pendiente') throw errorCobroNegocio('Este pago ya no esta pendiente (estado: '+pago.estado+')');
+    pago.estado='rechazado';
+    pago.motivoRechazo=motivo;
+    pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
+    // El reporte ya habia rebajado el saldo provisionalmente; al rechazar, se
+    // libera el documento devolviendole lo que este pago le habia descontado.
+    revertirPagoEnDocumentosCxC(pago);
+    return pago;
   }).then(function(){
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      cerrarModal('mRechazarPago');
-      document.getElementById('motivoRechazoPago').value='';
-      toast('Pago rechazado, el documento vuelve a estar disponible');
-      renderResumenCxC();
-      cargarTodosPagosCobranzaFirebase(function(pagos){
-        PAGOS_COBRANZA_TODOS=pagos;
-        PAGOS_COBRANZA=pagos;
-        renderPagosPendientesAdmin();
-        renderHistorialCobros();
-        actualizarMetricas();
-      });
-    });
-  }).catch(function(){ toast('Error guardando en Firebase'); });
+    cerrarModal('mRechazarPago');
+    document.getElementById('motivoRechazoPago').value='';
+    toast('Pago rechazado, el documento vuelve a estar disponible');
+    recargarVistasCobrosAdmin();
+  }).catch(function(e){
+    cerrarModal('mRechazarPago');
+    avisarErrorCobro(e, 'rechazar el pago');
+    recargarVistasCobrosAdmin();
+  });
 }
 
 // ═══ COBROS: anular un pago ya confirmado (solo administradores) ═══
@@ -21202,49 +21633,47 @@ function confirmarAnularPagoCobranza(pagoId){
 // confirmar. Solo 01 y 20.
 function corregirPagoConfirmado(pagoId){
   if(!puedeAprobarPagosCobranza()) return;
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
-  if(!pago){ toast('Pago no encontrado'); return; }
-  if(pago.estado!=='confirmado'){ toast('Este pago ya no esta confirmado (estado: '+pago.estado+')'); return; }
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
+  if(!pagoLocal){ toast('Pago no encontrado'); return; }
+  if(pagoLocal.estado!=='confirmado'){ toast('Este pago ya no esta confirmado (estado: '+pagoLocal.estado+')'); return; }
   if(!confirm('Se reabrira este pago para corregirlo: el saldo de los documentos se libera y deberas reenviarlo y confirmarlo de nuevo. ¿Continuar?')) return;
-  revertirPagoEnDocumentosCxC(pago);
-  pago.estado='rechazado';
-  pago.motivoRechazo='Reabierto para correccion por '+VEND.nombre;
-  pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoId, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(pago.estado!=='confirmado') throw errorCobroNegocio('Este pago ya no esta confirmado (estado: '+pago.estado+')');
+    revertirPagoEnDocumentosCxC(pago);
+    pago.estado='rechazado';
+    pago.motivoRechazo='Reabierto para correccion por '+VEND.nombre;
+    pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
+    return pago;
   }).then(function(){
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      editarPagoRechazado(pagoId);
-    });
-  }).catch(function(){ toast('Error guardando en Firebase'); });
+    editarPagoRechazado(pagoId);
+  }).catch(function(e){
+    avisarErrorCobro(e, 'reabrir el pago');
+    recargarVistasCobrosAdmin();
+  });
 }
 
 function ejecutarAnularPagoCobranza(){
-  var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoAnulandoId;});
-  if(!pago){ cerrarModal('mAnularPago'); return; }
+  var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoAnulandoId;});
+  if(!pagoLocal){ cerrarModal('mAnularPago'); return; }
   // Solo se anula un pago confirmado: evita devolver dos veces el saldo
-  if(pago.estado!=='confirmado'){ cerrarModal('mAnularPago'); toast('Este pago ya no esta confirmado (estado: '+pago.estado+')'); return; }
-  revertirPagoEnDocumentosCxC(pago);
-  pago.estado='anulado';
-  pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
-  db.collection('config').doc('cuentas_cobrar').set({
-    data:JSON.stringify(CUENTAS_COBRAR),
-    actualizado:new Date().toISOString()
+  if(pagoLocal.estado!=='confirmado'){ cerrarModal('mAnularPago'); toast('Este pago ya no esta confirmado (estado: '+pagoLocal.estado+')'); return; }
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoLocal.id, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    if(pago.estado!=='confirmado') throw errorCobroNegocio('Este pago ya no esta confirmado (estado: '+pago.estado+')');
+    revertirPagoEnDocumentosCxC(pago);
+    pago.estado='anulado';
+    pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
+    return pago;
   }).then(function(){
-    guardarPagoCobranzaEnDocVendedor(pago, function(){
-      cerrarModal('mAnularPago');
-      toast('Pago anulado, el saldo del documento fue restituido');
-      renderResumenCxC();
-      cargarTodosPagosCobranzaFirebase(function(pagos){
-        PAGOS_COBRANZA_TODOS=pagos;
-        PAGOS_COBRANZA=pagos;
-        renderPagosPendientesAdmin();
-        renderHistorialCobros();
-        actualizarMetricas();
-      });
-    });
-  }).catch(function(){ toast('Error guardando en Firebase'); });
+    cerrarModal('mAnularPago');
+    toast('Pago anulado, el saldo del documento fue restituido');
+    recargarVistasCobrosAdmin();
+  }).catch(function(e){
+    cerrarModal('mAnularPago');
+    avisarErrorCobro(e, 'anular el pago');
+    recargarVistasCobrosAdmin();
+  });
 }
 
 // ═══ Editar retencion de IVA en un pago YA CONFIRMADO (retroactivo) ═══
@@ -21280,13 +21709,19 @@ function abrirEditarRetencionPago(pagoId){
 }
 function guardarRetencionPago(){
   if(!puedeEditarRetencionIVA()) return;
-  var pago=PAGOS_COBRANZA_TODOS.find(function(x){ return x.id===pagoEditandoRetencionId; });
-  if(!pago){ cerrarModal('mEditarRetencionPago'); return; }
-  pago.retencionIVA=document.getElementById('editarRetencionCheckbox').checked;
-  guardarPagoCobranzaEnDocVendedor(pago, function(){
+  var pagoLocal=PAGOS_COBRANZA_TODOS.find(function(x){ return x.id===pagoEditandoRetencionId; });
+  if(!pagoLocal){ cerrarModal('mEditarRetencionPago'); return; }
+  var valor=document.getElementById('editarRetencionCheckbox').checked;
+  transaccionPagoCobranza(pagoLocal.vendedor, pagoLocal.id, function(pago){
+    if(!pago) throw errorCobroNegocio('Este pago no se encontro en Firebase. Recarga la lista.');
+    pago.retencionIVA=valor;
+    return pago;
+  }, {tocaCxC:false}).then(function(){
     toast('Retencion de IVA actualizada');
     cerrarModal('mEditarRetencionPago');
     renderHistorialCobros();
+  }).catch(function(e){
+    avisarErrorCobro(e, 'guardar la retencion');
   });
 }
 
@@ -21331,24 +21766,367 @@ function verCandidatosRetencionIVA(){
 
 // Guarda un pago actualizado (confirmado o rechazado) dentro del documento
 // de Firebase del vendedor que lo reporto originalmente.
+// ═══ COBROS: ESCRITURA SEGURA (transacciones + cola local) ═══
+// Antes, guardar un cobro eran DOS escrituras separadas (saldo de CxC y
+// lista de pagos del vendedor), cada una con la copia que tenia el
+// telefono. Si una fallaba o se cortaba el internet, quedaba el saldo sin
+// pago o el pago sin saldo, y el aviso de error se tapaba con el de exito.
+// Ahora:
+//  - saldo y pago se guardan JUNTOS en una sola transaccion de Firebase
+//    (o se guardan los dos, o ninguno), siempre sobre los datos FRESCOS
+//    del servidor, no sobre la copia del telefono;
+//  - el pago conserva el mismo ID en todos los reintentos, y reintentar es
+//    seguro: si el primer envio si habia llegado, no se duplica ni se
+//    vuelve a rebajar el saldo;
+//  - si el saldo del documento cambio mientras se cargaba el pago (otro
+//    cobro, otro telefono, recarga del Excel), no se guarda y se avisa;
+//  - una referencia bancaria ya registrada no se puede volver a usar;
+//  - si la app se cierra a mitad del envio, el pago queda en una cola en
+//    el telefono y se termina de enviar al volver a abrirla;
+//  - los errores se muestran con un aviso que hay que aceptar.
+var COBRO_TX_TIMEOUT_MS=30000;
+var COBRO_LECTURA_TIMEOUT_MS=20000;
+var COBRO_SUBIDA_TIMEOUT_MS=120000;
+var COBROS_COLA_KEY='tutim_cobros_cola';
+var cobroEnvioPendiente=null;   // {pago, docsOk} pendiente de confirmar en ESTE formulario
+var COBROS_ENVIANDO={};         // ids en envio ahora mismo (evita dos envios simultaneos)
+
+function clonarJSON(o){ return JSON.parse(JSON.stringify(o)); }
+
+function conTiempoLimite(promesa, ms){
+  return new Promise(function(res, rej){
+    var t=setTimeout(function(){ var e=new Error('Tiempo de espera agotado'); e.codigoTutim='timeout'; rej(e); }, ms);
+    promesa.then(function(v){ clearTimeout(t); res(v); }, function(e){ clearTimeout(t); rej(e); });
+  });
+}
+function errorCobroNegocio(msg){ var e=new Error(msg); e.codigoTutim='negocio'; return e; }
+function errorCobroSaldoCambio(msg, cxc){ var e=new Error(msg); e.codigoTutim='saldo_cambio'; e.cxcFresca=cxc; return e; }
+function esErrorDeRed(e){ return !e || (e.codigoTutim!=='negocio' && e.codigoTutim!=='saldo_cambio'); }
+
+// --- Cola local de cobros sin confirmar ---
+function cobrosColaLeer(){ try{ return JSON.parse(localStorage.getItem(COBROS_COLA_KEY)||'{}')||{}; }catch(e){ return {}; } }
+function cobrosColaEscribir(c){ try{ localStorage.setItem(COBROS_COLA_KEY, JSON.stringify(c)); }catch(e){} }
+function cobrosColaAgregar(env){
+  var c=cobrosColaLeer();
+  c[env.pago.id]={pago:env.pago, docsOk:env.docsOk, registradoPor:(VEND?VEND.codigo:''), ts:Date.now()};
+  cobrosColaEscribir(c);
+}
+function cobrosColaQuitar(id){ var c=cobrosColaLeer(); if(c[id]){ delete c[id]; cobrosColaEscribir(c); } }
+
+// --- Referencias bancarias ---
+function normRefCobro(s){ return String(s||'').replace(/\D/g,''); }
+function refsDePagoCobro(p){
+  var out=[];
+  (p.depositos||[]).forEach(function(d){
+    var r=normRefCobro(d.referencia);
+    if(!r) return;
+    out.push({clave:String(d.banco||'').toLowerCase().trim()+'|'+r, banco:d.banco||'', referencia:r, monto:parseFloat(d.monto)||0, fecha:d.fecha||p.fecha||''});
+  });
+  return out;
+}
+function pagoCobroActivo(p){ return p && (p.estado==='pendiente' || p.estado==='confirmado'); }
+// Devuelve [{dep, otro, otroDep, exacto}] de depositos de "pago" cuya
+// referencia+banco ya aparece en otro pago activo de "lista"
+function buscarRefsDuplicadasCobro(pago, lista){
+  var mias=refsDePagoCobro(pago), res=[];
+  for(var i=0;i<lista.length;i++){
+    var otro=lista[i];
+    if(!otro || otro.id===pago.id || !pagoCobroActivo(otro)) continue;
+    var suyas=refsDePagoCobro(otro);
+    for(var a=0;a<mias.length;a++) for(var b=0;b<suyas.length;b++){
+      if(mias[a].clave!==suyas[b].clave) continue;
+      res.push({dep:mias[a], otro:otro, otroDep:suyas[b], exacto:Math.abs(mias[a].monto-suyas[b].monto)<0.01});
+    }
+  }
+  return res;
+}
+function textoDuplicadoCobro(d){
+  return '• Ref. '+d.dep.referencia+' ('+d.dep.banco+') ya esta en el pago de '+(d.otro.clienteNombre||d.otro.clienteId)+
+    ' del '+(d.otro.fecha||'')+' por Bs '+formatearNumeroConMiles(d.otroDep.monto,2)+
+    ' — VEND '+(d.otro.vendedor||'?')+', estado: '+d.otro.estado;
+}
+
+// Lee los pagos de TODOS los vendedores para revisar referencias. A
+// diferencia de cargarTodosPagosCobranzaFirebase, aqui un fallo de conexion
+// NO se disimula con una lista vacia: se rechaza, para no enviar nada.
+// (Un documento sin permiso de lectura simplemente se omite.)
+function cargarPagosTodosEstricto(){
+  var ids=['00','01','02','03','04','05','06','07','08','09','10','11','12','13','14','15','16','17','18','19','20','21'];
+  var lecturas=ids.map(function(vid){
+    return db.collection('vendedores').doc(vid).get({source:'server'}).then(function(doc){ return {vid:vid, doc:doc}; }, function(e){ return {vid:vid, error:e}; });
+  });
+  return conTiempoLimite(Promise.all(lecturas), COBRO_LECTURA_TIMEOUT_MS).then(function(rs){
+    var todos=[];
+    for(var i=0;i<rs.length;i++){
+      var r=rs[i];
+      if(r.error){
+        if(r.error.code==='permission-denied') continue;
+        throw r.error;
+      }
+      if(!r.doc.exists) continue;
+      var pagos=[]; try{ pagos=JSON.parse(r.doc.data().pagosCobranza||'[]'); }catch(e){}
+      for(var j=0;j<pagos.length;j++){ if(!pagos[j].vendedor) pagos[j].vendedor=r.vid; todos.push(pagos[j]); }
+    }
+    return todos;
+  });
+}
+
+// Actualiza las listas en memoria con la version ya guardada de un pago
+function actualizarPagoEnListasLocales(p){
+  var listas=[PAGOS_COBRANZA];
+  if(PAGOS_COBRANZA_TODOS && PAGOS_COBRANZA_TODOS!==PAGOS_COBRANZA) listas.push(PAGOS_COBRANZA_TODOS);
+  for(var l=0;l<listas.length;l++){
+    var lista=listas[l], hecho=false;
+    for(var i=0;i<lista.length;i++){ if(lista[i].id===p.id){ lista[i]=p; hecho=true; break; } }
+    if(!hecho && (l===0 || esVistaMultiVendedor())) lista.unshift(p);
+  }
+}
+
+// Nucleo: lee frescos config/cuentas_cobrar y vendedores/{vid} DENTRO de
+// una transaccion, ejecuta mutar(pagoActualEnFirebase|null, pagosDelVendedor)
+// con CUENTAS_COBRAR apuntando a la base FRESCA, y escribe ambos documentos
+// a la vez. mutar debe devolver el pago resultante o lanzar un error.
+// opciones.tocaCxC=false: la operacion no cambia saldos (no lee ni escribe CxC).
+function transaccionPagoCobranza(vid, pagoId, mutar, opciones){
+  opciones=opciones||{};
+  var tocaCxC=opciones.tocaCxC!==false;
+  var refCxC=db.collection('config').doc('cuentas_cobrar');
+  var refVend=db.collection('vendedores').doc(vid);
+  var resultado=null;
+  var tx=db.runTransaction(function(t){
+    resultado=null;
+    return Promise.all([tocaCxC?t.get(refCxC):Promise.resolve(null), t.get(refVend)]).then(function(docs){
+      var cxc=null;
+      if(tocaCxC){
+        if(!docs[0].exists) throw errorCobroNegocio('No existe la base de cuentas por cobrar en Firebase');
+        try{ cxc=JSON.parse(docs[0].data().data||'[]'); }catch(e){ throw errorCobroNegocio('No se pudo leer la base de cuentas por cobrar'); }
+      }
+      var data=docs[1].exists?docs[1].data():{};
+      var pagos=[];
+      try{ pagos=data.pagosCobranza?JSON.parse(data.pagosCobranza):[]; }catch(e){ throw errorCobroNegocio('No se pudo leer la lista de pagos del vendedor '+vid); }
+      var idx=-1;
+      for(var i=0;i<pagos.length;i++){ if(pagos[i].id===pagoId){ idx=i; break; } }
+      var actual=idx>=0?clonarJSON(pagos[idx]):null;
+      var cxcAntes=CUENTAS_COBRAR;
+      var nuevo;
+      if(tocaCxC) CUENTAS_COBRAR=cxc;
+      try{ nuevo=mutar(actual, pagos); } finally { CUENTAS_COBRAR=cxcAntes; }
+      if(!nuevo) throw errorCobroNegocio('La operacion no produjo ningun cambio');
+      if(idx>=0) pagos[idx]=nuevo; else pagos.push(nuevo);
+      var ahora=new Date().toISOString();
+      if(tocaCxC) t.set(refCxC, {data:JSON.stringify(cxc), actualizado:ahora});
+      t.set(refVend, {
+        pedidos: data.pedidos||'[]',
+        visitas: data.visitas||'[]',
+        clientesNuevos: data.clientesNuevos||'[]',
+        pagosCobranza: JSON.stringify(pagos),
+        ultimaActualizacion: ahora
+      }, {merge:true});
+      resultado={pago:nuevo, cxc:cxc};
+    });
+  });
+  return conTiempoLimite(tx, COBRO_TX_TIMEOUT_MS).then(function(){
+    if(tocaCxC && resultado.cxc) CUENTAS_COBRAR=resultado.cxc;
+    actualizarPagoEnListasLocales(resultado.pago);
+    return resultado.pago;
+  });
+}
+
+// Lo mismo pero solo sobre la base de CxC (herramientas de reaplicar abono)
+function transaccionCxC(mutar){
+  var refCxC=db.collection('config').doc('cuentas_cobrar');
+  var resultado=null;
+  var tx=db.runTransaction(function(t){
+    resultado=null;
+    return t.get(refCxC).then(function(doc){
+      if(!doc.exists) throw errorCobroNegocio('No existe la base de cuentas por cobrar en Firebase');
+      var cxc; try{ cxc=JSON.parse(doc.data().data||'[]'); }catch(e){ throw errorCobroNegocio('No se pudo leer la base de cuentas por cobrar'); }
+      var cxcAntes=CUENTAS_COBRAR, info;
+      CUENTAS_COBRAR=cxc;
+      try{ info=mutar(cxc); } finally { CUENTAS_COBRAR=cxcAntes; }
+      t.set(refCxC, {data:JSON.stringify(cxc), actualizado:new Date().toISOString()});
+      resultado={cxc:cxc, info:info};
+    });
+  });
+  return conTiempoLimite(tx, COBRO_TX_TIMEOUT_MS).then(function(){
+    CUENTAS_COBRAR=resultado.cxc;
+    return resultado.info;
+  });
+}
+
+function refrescarCxCDesdeFirebase(){
+  return conTiempoLimite(db.collection('config').doc('cuentas_cobrar').get({source:'server'}), COBRO_LECTURA_TIMEOUT_MS).then(function(doc){
+    if(doc && doc.exists) CUENTAS_COBRAR=JSON.parse(doc.data().data||'[]');
+    return CUENTAS_COBRAR;
+  });
+}
+
+// Mensaje claro para un error en una accion de administracion de cobros
+function avisarErrorCobro(e, accion){
+  console.log('Error en '+accion+':', e);
+  if(e && (e.codigoTutim==='negocio' || e.codigoTutim==='saldo_cambio')){ alert(e.message); return; }
+  if(e && e.codigoTutim==='timeout'){
+    alert('No se pudo confirmar si "'+accion+'" quedo guardado (internet muy lento o sin conexion).\n\nSe va a recargar la lista desde Firebase: revisa el estado del pago antes de repetir la accion. Repetirla no duplica nada.');
+    return;
+  }
+  alert('No se pudo '+accion+': sin conexion con Firebase.\n\nNo se cambio nada. Intenta de nuevo cuando tengas internet.');
+}
+
+// Recarga pagos y saldos desde Firebase y repinta las vistas de cobros
+function recargarVistasCobrosAdmin(){
+  refrescarCxCDesdeFirebase().catch(function(){}).then(function(){ try{ renderResumenCxC(); }catch(e){} });
+  cargarTodosPagosCobranzaFirebase(function(pagos){
+    PAGOS_COBRANZA_TODOS=pagos;
+    PAGOS_COBRANZA=pagos;
+    renderPagosPendientesAdmin();
+    renderHistorialCobros();
+    actualizarMetricas();
+  });
+}
+
+// --- Reporte de un cobro por parte del vendedor ---
+// Transforma un pago armado en el formulario (pagoBase) en lo que se guarda.
+// Se ejecuta dentro de la transaccion, con CUENTAS_COBRAR = base fresca.
+function mutadorReporteCobro(pagoBase){
+  return function(actual, pagosVend){
+    var esEdicionBase=!!pagoBase.fechaEdicion;
+    if(actual){
+      var permitido=(actual.estado==='pendiente') || (actual.estado==='rechazado' && esEdicionBase);
+      if(!permitido) throw errorCobroNegocio('Este pago ya fue '+(actual.estado||'procesado')+' por administracion, por eso no se volvio a enviar. Revisa el historial de pagos.');
+    }
+    // Referencia repetida dentro del documento del vendedor (dos telefonos a la vez)
+    var autorizadas=(pagoBase.refDuplicadaAutorizada&&pagoBase.refDuplicadaAutorizada.claves)||[];
+    var dups=buscarRefsDuplicadasCobro(pagoBase, pagosVend).filter(function(d){ return d.exacto && autorizadas.indexOf(d.dep.clave)<0; });
+    if(dups.length) throw errorCobroNegocio('No se guardo: este deposito ya esta registrado.\n\n'+dups.map(textoDuplicadoCobro).join('\n'));
+
+    var p=clonarJSON(pagoBase);
+    var nums=[];
+    for(var i=0;i<p.documentos.length;i++){
+      var num=p.documentos[i].numero;
+      nums.push(num);
+      // Si un intento anterior de ESTE MISMO pago ya habia llegado, se parte
+      // de lo que ese intento ya aplico (asi reintentar no rebaja dos veces)
+      var ya=0;
+      if(actual && actual.estado==='pendiente'){
+        for(var k=0;k<(actual.documentos||[]).length;k++){ if(actual.documentos[k].numero===num){ ya=actual.documentos[k].montoAplicado||0; break; } }
+      }
+      p.documentos[i].montoAplicado=ya;
+      var fresco=null;
+      for(var j=0;j<CUENTAS_COBRAR.length;j++){ if(CUENTAS_COBRAR[j].numero===num){ fresco=CUENTAS_COBRAR[j]; break; } }
+      if(!fresco) throw errorCobroSaldoCambio('El documento '+num+' ya no esta en la base de cuentas por cobrar (se actualizo mientras cargabas el pago). No se guardo nada; revisa los documentos y vuelve a enviar.', CUENTAS_COBRAR);
+      if(Math.abs((fresco.saldo+ya)-(p.documentos[i].saldo||0))>0.01){
+        throw errorCobroSaldoCambio('El saldo del documento '+num+' cambio mientras cargabas el pago: en pantalla tenias $'+formatearNumeroConMiles(p.documentos[i].saldo||0,2)+' y ahora es $'+formatearNumeroConMiles(fresco.saldo+ya,2)+' (otro cobro, otro telefono o una actualizacion de la base).\n\nNo se guardo nada. La pantalla ya se actualizo: revisa el monto y vuelve a tocar "Reportar pago".', CUENTAS_COBRAR);
+      }
+    }
+    var dif=Math.round((p.montoEsperado-p.montoUSD)*100)/100;
+    p.saldoPendienteAjustado=dif;
+    p.estado='pendiente';
+    aplicarPagoADocumentosCxC(p, dif);
+    return p;
+  };
+}
+
+function ponerAvisoEnvioPendiente(texto){
+  var el=document.getElementById('cobroEnvioPendienteAviso');
+  if(!el) return;
+  if(!texto){ el.innerHTML=''; el.style.display='none'; return; }
+  el.innerHTML=texto;
+  el.style.display='block';
+}
+function botonCobro(texto, deshabilitado){
+  var b=document.getElementById('btnGuardarCobro');
+  if(b){ b.disabled=!!deshabilitado; b.textContent=texto; }
+}
+function textoBotonCobroNormal(){ return pagoEditandoId?'Reenviar pago corregido':'Reportar pago'; }
+
+// Envia (o reenvia) un pago ya armado. desdeCola=true: reintento automatico
+// de un cobro que quedo sin confirmar al cerrar la app (sin formulario).
+function enviarCobroPreparado(env, desdeCola){
+  var pago=env.pago;
+  if(COBROS_ENVIANDO[pago.id]) return Promise.resolve(false);
+  COBROS_ENVIANDO[pago.id]=true;
+  if(!desdeCola) botonCobro('Enviando pago...', true);
+  return transaccionPagoCobranza(pago.vendedor, pago.id, mutadorReporteCobro(pago)).then(function(guardado){
+    delete COBROS_ENVIANDO[pago.id];
+    cobrosColaQuitar(pago.id);
+    if(desdeCola){
+      toast('Se termino de enviar el pago pendiente de '+(guardado.clienteNombre||guardado.clienteId));
+      try{ renderHistorialCobros(); renderResumenCxC(); actualizarMetricas(); }catch(e){}
+      return true;
+    }
+    var fueEdicion=!!pagoEditandoId;
+    cobroEnvioPendiente=null;
+    ponerAvisoEnvioPendiente('');
+    pagoEditandoId=null;
+    botonCobro('Reportar pago', false);
+    limpiarCobroCli();
+    renderResumenCxC();
+    renderHistorialCobros();
+    actualizarMetricas();
+    if(env.docsOk) toast(fueEdicion?'Pago corregido y reenviado, queda pendiente de confirmar':'Pago reportado, queda pendiente de confirmar');
+    else alert('El pago quedo REPORTADO, pero alguna foto del comprobante no se pudo subir (internet lento).\n\nAvisale a administracion o vuelve a enviar la foto por otro medio.');
+    return true;
+  }).catch(function(e){
+    delete COBROS_ENVIANDO[pago.id];
+    console.log('Error enviando cobro '+pago.id+':', e);
+    if(!esErrorDeRed(e)){
+      // Error definitivo: no se reintenta
+      cobrosColaQuitar(pago.id);
+      if(e.codigoTutim==='saldo_cambio' && e.cxcFresca) CUENTAS_COBRAR=e.cxcFresca;
+      if(desdeCola){
+        alert('Un pago que habia quedado sin enviar ('+(pago.clienteNombre||pago.clienteId)+', '+pago.fecha+') no se pudo enviar:\n\n'+e.message+'\n\nSi corresponde, cargalo de nuevo.');
+        try{ renderResumenCxC(); }catch(e2){}
+        return false;
+      }
+      cobroEnvioPendiente=null;
+      ponerAvisoEnvioPendiente('');
+      botonCobro(textoBotonCobroNormal(), false);
+      if(e.codigoTutim==='saldo_cambio' && cobroClienteSeleccionado){
+        try{ renderDocsPendientesCliente(cobroClienteSeleccionado, true); calcularValidacionCobro(); }catch(e3){}
+      }
+      try{ renderResumenCxC(); }catch(e4){}
+      alert(e.message);
+      return false;
+    }
+    // Error de conexion / tiempo agotado: no se sabe si llego. Se conserva
+    // el mismo pago (mismo ID) para reintentar sin riesgo de duplicar.
+    if(desdeCola) return false;
+    cobroEnvioPendiente=env;
+    botonCobro('Reintentar envio', false);
+    ponerAvisoEnvioPendiente('<strong>⚠ Este pago no se pudo confirmar en Firebase</strong> (sin internet o conexion muy lenta).<br>'+
+      'No lo cargues de nuevo: toca <strong>"Reintentar envio"</strong> cuando tengas señal. Si ya habia llegado, no se duplica.');
+    alert(e.codigoTutim==='timeout'
+      ?'La conexion esta muy lenta y no se pudo confirmar si el pago llego.\n\nNO lo cargues de nuevo: toca "Reintentar envio". Si ya habia llegado, no se duplica.'
+      :'No hay conexion con Firebase. El pago NO se ha guardado todavia.\n\nToca "Reintentar envio" cuando tengas internet. Tambien queda guardado en este telefono y se enviara solo al volver a abrir la app.');
+    return false;
+  });
+}
+
+// Reintenta los cobros que quedaron en la cola de este telefono
+function reintentarCobrosEnCola(){
+  if(!VEND || typeof db==='undefined') return;
+  var c=cobrosColaLeer(), ids=Object.keys(c);
+  if(!ids.length) return;
+  var cadena=Promise.resolve();
+  ids.forEach(function(id){
+    var it=c[id];
+    if(!it || !it.pago) { cobrosColaQuitar(id); return; }
+    if(it.registradoPor && it.registradoPor!==VEND.codigo) return;
+    if(cobroEnvioPendiente && cobroEnvioPendiente.pago.id===id) return;
+    cadena=cadena.then(function(){ return enviarCobroPreparado({pago:it.pago, docsOk:it.docsOk!==false}, true); });
+  });
+}
+
+// Guarda un pago (completo) en el documento de su vendedor, sin tocar saldos.
+// Ahora es una transaccion: ya no se pierde un pago si dos telefonos guardan
+// en el mismo vendedor al mismo tiempo. callback(ok).
 function guardarPagoCobranzaEnDocVendedor(pago, callback){
-  var vidDueno=pago.vendedor;
-  db.collection('vendedores').doc(vidDueno).get().then(function(doc){
-    var data=doc.exists?doc.data():{};
-    var pagos=[];
-    try{ pagos=data.pagosCobranza?JSON.parse(data.pagosCobranza):[]; }catch(e){}
-    var found=false;
-    for(var i=0;i<pagos.length;i++){ if(pagos[i].id===pago.id){ pagos[i]=pago; found=true; break; } }
-    if(!found) pagos.push(pago);
-    db.collection('vendedores').doc(vidDueno).set({
-      pedidos: data.pedidos||'[]',
-      visitas: data.visitas||'[]',
-      clientesNuevos: data.clientesNuevos||'[]',
-      pagosCobranza: JSON.stringify(pagos),
-      ultimaActualizacion: new Date().toISOString()
-    }, {merge:true}).then(function(){ if(callback) callback(); })
-    .catch(function(){ toast('Error guardando en Firebase'); if(callback) callback(); });
-  }).catch(function(){ toast('Error: no se pudo conectar con Firebase'); if(callback) callback(); });
+  transaccionPagoCobranza(pago.vendedor, pago.id, function(){ return clonarJSON(pago); }, {tocaCxC:false}).then(function(){
+    if(callback) callback(true);
+  }).catch(function(e){
+    avisarErrorCobro(e, 'guardar el pago');
+    if(callback) callback(false);
+  });
 }
 
 function renderPagosPendientesAdmin(){
@@ -22002,7 +22780,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-11-23-1711';
+var APP_VERSION='2026-11-29-1815';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
