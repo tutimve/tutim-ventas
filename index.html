@@ -547,13 +547,14 @@ input[type=file]:hover{border-color:var(--azul-m)}
       <div class="card-title">2. Productos</div>
       <div class="field" style="margin-bottom:8px">
         <label>Lista de precio</label>
-        <select id="listaPrecio" onchange="renderProds()">
+        <select id="listaPrecio" onchange="renderProds();actualizarAvisoListaPedido()">
           <option value="1">Precio 1</option>
           <option value="2">Precio 2</option>
           <option value="3">Precio 3</option>
           <option value="4">Precio 4</option>
           <option value="5">Precio 5</option>
         </select>
+        <div id="listaPrecioAviso" style="display:none;margin-top:6px"></div>
       </div>
       <div id="listaProd" style="display:flex;flex-direction:column;gap:8px"></div>
       <div class="divider" style="margin:12px 0"></div>
@@ -916,6 +917,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-tasas" onclick="adminTab('tasas')">Tasas BCV</button>
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-iva" onclick="adminTab('iva')">IVA</button>
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-despacho" onclick="adminTab('despacho')">Despacho</button>
+      <button class="btn btn-s btn-sm admin-tab-btn" id="atab-listas" onclick="adminTab('listas')">Listas de precio</button>
     </div>
 
     <!-- TAB INVENTARIO -->
@@ -1451,6 +1453,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
 
     <!-- TAB IVA -->
     <!-- TAB DESPACHO -->
+    <div id="adminTab-listas" style="display:none"><div id="lpAdminContenido"></div></div>
     <div id="adminTab-despacho" class="dsp-scope" style="display:none">
       <div class="dsp-card">
         <div class="dsp-head">
@@ -3667,6 +3670,7 @@ function verDetalleComisionVendedor(id){
 }
 
 function mostrarApp(){
+  try{ cargarConfigListas(function(){ try{ renderHistorial(); }catch(e){} }); }catch(e){}
   setTimeout(function(){ try{ reintentarCobrosEnCola(); }catch(e){ console.log(e); } }, 5000);
   INACT_ULT_GUARDADO=0; registrarActividadInact(); iniciarControlInactividad();
   var verTodos=(VEND.codigo==='00'||VEND.codigo==='01'||VEND.codigo==='20');
@@ -3854,6 +3858,7 @@ function goScreen(name){
   document.getElementById('n-'+name).classList.add('active');
   if(name==='pedido'){
     resetPedido();
+    cargarConfigListas();
     // Inventario fresco al empezar un pedido
     refrescarInventarioFirebase(function(c){ if(c.length){ try{ renderStockHome(); renderInv(); }catch(e){} } });
   }
@@ -3884,6 +3889,7 @@ function goScreen(name){
     if(cardCompras) cardCompras.style.display='none';
   }
   if(name==='historial'){
+    cargarConfigListas(function(){ try{ renderHistorial(); }catch(e){} });
     var ahora2=new Date();
     var hoy2=ahora2.getFullYear()+'-'+String(ahora2.getMonth()+1).padStart(2,'0')+'-'+String(ahora2.getDate()).padStart(2,'0');
     if(!document.getElementById('filtroDesde').value) document.getElementById('filtroDesde').value=hoy2;
@@ -4015,6 +4021,478 @@ function goScreen(name){
       });
     }
   }
+}
+
+// ═══ LISTA DE PRECIO ASIGNADA POR CLIENTE ═══
+// - Cada cliente tiene una lista asignada: sale de su "tipo de cliente" de
+//   Profit (tabla tipo -> lista en Admin > Listas de precio), salvo que
+//   01/20 le hayan fijado una excepcion.
+// - Al crear un pedido la lista se pone sola. El vendedor puede usar otra,
+//   con motivo: el pedido queda "fuera de lista" y NADIE (ni 00) lo puede
+//   bajar/exportar/marcar recibido hasta que 01 o 20 lo aprueben.
+// - Las aprobaciones se guardan en un documento aparte
+//   (config/aprobaciones_lista), que la app del vendedor nunca escribe: asi
+//   un guardado del telefono del vendedor no puede borrar una aprobacion.
+var LISTAS_CFG={activo:false, tipos:{}, defecto:1, nuevos:1, excepciones:{}, historial:[]};
+var APROBACIONES_LISTA={};   // pedidoId -> {lp, por, fecha}
+var LISTAS_CFG_LEIDA=false;
+
+function puedeAprobarListas(){ return VEND && (VEND.codigo==='01'||VEND.codigo==='20'); }
+
+function cargarConfigListas(cb){
+  if(typeof db==='undefined'){ if(cb) cb(); return; }
+  Promise.all([
+    db.collection('config').doc('listas_precio').get(),
+    db.collection('config').doc('aprobaciones_lista').get()
+  ]).then(function(docs){
+    try{ if(docs[0].exists){ var c=JSON.parse(docs[0].data().data||'{}'); LISTAS_CFG=Object.assign({activo:false,tipos:{},defecto:1,nuevos:1,excepciones:{},historial:[]}, c); } }catch(e){}
+    try{ if(docs[1].exists) APROBACIONES_LISTA=JSON.parse(docs[1].data().data||'{}')||{}; }catch(e){}
+    LISTAS_CFG_LEIDA=true;
+    if(cb) cb();
+  }).catch(function(e){ console.log('No se pudo leer listas de precio:', e); if(cb) cb(); });
+}
+
+// Tipo de cliente de Profit (pf.TIPO) de un cliente
+function tipoProfitCliente(cliId){
+  for(var i=0;i<CLIENTES_PROFIT.length;i++){
+    if(CLIENTES_PROFIT[i].id===cliId) return {existe:true, tipo:((CLIENTES_PROFIT[i].pf||{}).TIPO||'').trim()};
+  }
+  return {existe:false, tipo:''};
+}
+// Lista asignada a un cliente, o null si el control esta desactivado
+function listaAsignadaCliente(cliId){
+  if(!LISTAS_CFG.activo || !cliId) return null;
+  var ex=(LISTAS_CFG.excepciones||{})[cliId];
+  if(ex && ex.lp) return {lp:parseInt(ex.lp), origen:'excepcion', detalle:'Excepcion: '+(ex.motivo||'')};
+  var tp=tipoProfitCliente(cliId);
+  if(!tp.existe) return {lp:parseInt(LISTAS_CFG.nuevos)||1, origen:'nuevo', detalle:'Cliente nuevo (aun no esta en Profit)'};
+  var lp=(LISTAS_CFG.tipos||{})[tp.tipo];
+  if(lp) return {lp:parseInt(lp), origen:'tipo', detalle:'Tipo de cliente '+tp.tipo, tipo:tp.tipo};
+  return {lp:parseInt(LISTAS_CFG.defecto)||1, origen:'defecto', detalle:(tp.tipo?'Tipo '+tp.tipo+' sin lista definida':'Sin tipo en Profit')+' (lista por defecto)', tipo:tp.tipo};
+}
+
+// ¿Este pedido espera aprobacion de lista?
+function pedidoPendienteLista(p){
+  if(!p || p.anulado || !p.controlLista || !p.controlLista.fuera) return false;
+  if(p.controlLista.autoAprobado && p.controlLista.lpAprobada===p.listaPrecio) return false;
+  var ap=APROBACIONES_LISTA[String(p.id)];
+  return !(ap && parseInt(ap.lp)===parseInt(p.listaPrecio));
+}
+function aprobacionListaPedido(p){
+  if(!p || !p.controlLista || !p.controlLista.fuera) return null;
+  if(p.controlLista.autoAprobado && p.controlLista.lpAprobada===p.listaPrecio) return {por:p.controlLista.aprobadoPor, fecha:p.controlLista.fechaAprobacion, auto:true};
+  var ap=APROBACIONES_LISTA[String(p.id)];
+  return (ap && parseInt(ap.lp)===parseInt(p.listaPrecio))?ap:null;
+}
+
+// Arma (o actualiza) el control de lista de un pedido al crearlo o editarlo
+function aplicarControlListaPedido(ped, motivo){
+  var asig=listaAsignadaCliente(ped.cliente&&ped.cliente.id);
+  if(!asig){ delete ped.controlLista; return; }
+  var lp=parseInt(ped.listaPrecio)||1;
+  if(lp===asig.lp){
+    ped.controlLista={fuera:false, listaAsignada:asig.lp, origen:asig.origen};
+    return;
+  }
+  var ahora=new Date().toLocaleString('es-VE');
+  var c={fuera:true, listaAsignada:asig.lp, origen:asig.origen, detalleAsignada:asig.detalle,
+    motivo:motivo||((ped.controlLista&&ped.controlLista.motivo)||''), solicitadoPor:VEND.nombre+' (VEND '+VEND.codigo+')', fechaSolicitud:ahora};
+  var prev=ped.controlLista;
+  if(prev && prev.autoAprobado && prev.lpAprobada===lp && !puedeAprobarListas()){
+    // Ya lo habia aprobado 01/20 con esta misma lista: se conserva
+    c.autoAprobado=true; c.lpAprobada=lp; c.aprobadoPor=prev.aprobadoPor; c.fechaAprobacion=prev.fechaAprobacion;
+  } else if(puedeAprobarListas()){
+    // Lo hace un aprobador: queda aprobado por el mismo
+    c.autoAprobado=true; c.lpAprobada=lp; c.aprobadoPor=VEND.nombre+' (VEND '+VEND.codigo+')'; c.fechaAprobacion=ahora;
+  }
+  ped.controlLista=c;
+}
+
+// --- Pantalla de nuevo pedido ---
+function opcionesListaPermitidas(){
+  var esAdmin=(VEND&&(VEND.codigo==='00'||VEND.codigo==='01'||VEND.codigo==='20'));
+  return esAdmin?[1,2,3]:[1,2];
+}
+function prepararListaPrecioPedido(cli){
+  var sel=document.getElementById('listaPrecio');
+  if(!sel) return;
+  var asig=listaAsignadaCliente(cli&&cli.id);
+  var ops=opcionesListaPermitidas().slice();
+  if(asig && ops.indexOf(asig.lp)<0) ops.push(asig.lp);
+  ops.sort();
+  sel.innerHTML=ops.map(function(n){ return '<option value="'+n+'">Precio '+n+(asig&&asig.lp===n?' (asignada)':'')+'</option>'; }).join('');
+  sel.value=String(asig?asig.lp:1);
+  var mot=document.getElementById('listaPrecioMotivo'); if(mot) mot.value='';
+  actualizarAvisoListaPedido();
+}
+function actualizarAvisoListaPedido(){
+  var box=document.getElementById('listaPrecioAviso');
+  if(!box) return;
+  var cli=pedido&&pedido.cliente;
+  var asig=listaAsignadaCliente(cli&&cli.id);
+  if(!asig){ box.innerHTML=''; box.style.display='none'; return; }
+  var lp=parseInt(document.getElementById('listaPrecio').value)||1;
+  box.style.display='block';
+  if(lp===asig.lp){
+    box.innerHTML='<div style="font-size:11px;color:#888">Lista asignada a este cliente: <strong>Precio '+asig.lp+'</strong> · '+escUbic(asig.detalle)+'</div>';
+    return;
+  }
+  var motivoPrevio=(document.getElementById('listaPrecioMotivo')||{}).value||'';
+  box.innerHTML='<div style="background:#FFF3CD;border:1px solid var(--ambar);border-radius:8px;padding:8px 10px;font-size:12px;color:#856404">'+
+    '<strong>⚠ Fuera de la lista asignada.</strong> A este cliente le corresponde <strong>Precio '+asig.lp+'</strong> ('+escUbic(asig.detalle)+').'+
+    (puedeAprobarListas()?' Como eres 01/20, el pedido queda aprobado por ti.':' El pedido quedara <strong>pendiente de aprobacion de 01 o 20</strong> y la oficina no podra bajarlo hasta que lo aprueben.')+
+    '<input type="text" id="listaPrecioMotivo" placeholder="Motivo de usar Precio '+lp+(puedeAprobarListas()?' (opcional)':' (obligatorio)')+'" value="'+escUbic(motivoPrevio)+'" style="margin-top:6px;width:100%;box-sizing:border-box">'+
+  '</div>';
+}
+// Devuelve el motivo o null si falta y es obligatorio (avisa al usuario)
+function validarMotivoListaPedido(lp){
+  var asig=listaAsignadaCliente(pedido&&pedido.cliente&&pedido.cliente.id);
+  if(!asig || lp===asig.lp) return '';
+  var m=((document.getElementById('listaPrecioMotivo')||{}).value||'').trim();
+  if(!m && !puedeAprobarListas()){
+    alert('Este pedido usa Precio '+lp+' y al cliente le corresponde Precio '+asig.lp+'.\n\nEscribe el motivo (debajo de la lista de precio) o vuelve a la lista asignada.');
+    return null;
+  }
+  return m;
+}
+
+// --- Modal de editar pedido ---
+function actualizarAvisoListaEdicion(){
+  var box=document.getElementById('eListaAviso');
+  if(!box) return;
+  var ped=null;
+  for(var i=0;i<PEDIDOS.length;i++){ if(String(PEDIDOS[i].id)===String(pedidoEditandoId)){ ped=PEDIDOS[i]; break; } }
+  var cliId=(typeof pedidoEditandoClienteTemp!=='undefined' && pedidoEditandoClienteTemp)?pedidoEditandoClienteTemp.id:(ped&&ped.cliente&&ped.cliente.id);
+  var asig=listaAsignadaCliente(cliId);
+  if(!asig){ box.innerHTML=''; return; }
+  var lp=parseInt((document.getElementById('eListaPrecio')||{}).value)||1;
+  if(lp===asig.lp){ box.innerHTML='<div style="font-size:11px;color:#888;margin-top:-6px;margin-bottom:10px">Lista asignada: Precio '+asig.lp+' · '+escUbic(asig.detalle)+'</div>'; return; }
+  var prev=(document.getElementById('eListaMotivo')||{}).value;
+  if(prev===undefined) prev=(ped&&ped.controlLista&&ped.controlLista.motivo)||'';
+  box.innerHTML='<div style="background:#FFF3CD;border:1px solid var(--ambar);border-radius:8px;padding:8px 10px;font-size:12px;color:#856404;margin:-6px 0 10px">'+
+    '<strong>⚠ Fuera de la lista asignada</strong> (le corresponde Precio '+asig.lp+').'+(puedeAprobarListas()?' Queda aprobado por ti.':' Requiere aprobacion de 01 o 20.')+
+    '<input type="text" id="eListaMotivo" placeholder="Motivo'+(puedeAprobarListas()?' (opcional)':' (obligatorio)')+'" value="'+escUbic(prev)+'" style="margin-top:6px;width:100%;box-sizing:border-box"></div>';
+}
+function motivoListaEdicionValido(){
+  var box=document.getElementById('eListaMotivo');
+  if(!box) return true;
+  if(puedeAprobarListas()) return true;
+  if(box.value.trim()) return true;
+  alert('Este pedido queda fuera de la lista asignada al cliente. Escribe el motivo o vuelve a la lista asignada.');
+  return false;
+}
+
+// --- Bloqueo al bajar / exportar (oficina) ---
+// Se aplica a todo lo que sale de "Seleccionados" en la vista de oficina
+// (WhatsApp, correo, CSV, Excel y "Recibido x Oficina").
+function filtrarPendientesListaAlBajar(pedidos){
+  if(!esVistaMultiVendedor()) return pedidos;
+  var bloq=pedidos.filter(pedidoPendienteLista);
+  if(!bloq.length) return pedidos;
+  // (algunas acciones piden la seleccion dos veces: se avisa una sola)
+  var claveAviso=bloq.map(function(p){ return p.id; }).join(',');
+  var yaAvisado=(window._avisoListaClave===claveAviso && Date.now()-(window._avisoListaTs||0)<15000);
+  window._avisoListaClave=claveAviso; window._avisoListaTs=Date.now();
+  if(!yaAvisado) alert('No se pueden bajar '+bloq.length+' pedido(s) porque usan una lista de precio distinta a la asignada y aun no los aprueba 01 o 20:\n\n'+
+    bloq.map(function(p){ return '• '+(p.cliente&&p.cliente.nombre)+' (VEND '+p.vendedor+'): Precio '+p.listaPrecio+' en vez de Precio '+p.controlLista.listaAsignada; }).join('\n')+
+    '\n\nSe continua solo con los demas.');
+  return pedidos.filter(function(p){ return !pedidoPendienteLista(p); });
+}
+
+// --- Aprobar ---
+function aprobarListaPedido(pid){
+  if(!puedeAprobarListas()){ toast('Solo 01 y 20 pueden aprobar'); return; }
+  var p=null;
+  var fuentes=[PEDIDOS, (typeof LP_PEDIDOS!=='undefined'?LP_PEDIDOS:[])];
+  for(var f=0;f<fuentes.length && !p;f++) for(var i=0;i<fuentes[f].length;i++){ if(String(fuentes[f][i].id)===String(pid)){ p=fuentes[f][i]; break; } }
+  if(!p){ toast('Pedido no encontrado'); return; }
+  if(!confirm('¿Aprobar el pedido de '+(p.cliente&&p.cliente.nombre)+' con Precio '+p.listaPrecio+' (le corresponde Precio '+p.controlLista.listaAsignada+')?\n\nMotivo del vendedor: '+(p.controlLista.motivo||'(sin motivo)'))) return;
+  var ref=db.collection('config').doc('aprobaciones_lista');
+  var entrada={lp:parseInt(p.listaPrecio), por:VEND.nombre+' (VEND '+VEND.codigo+')', fecha:new Date().toLocaleString('es-VE'), vendedor:p.vendedor, cliente:(p.cliente&&p.cliente.id)||''};
+  var mapa=null;
+  db.runTransaction(function(t){
+    return t.get(ref).then(function(doc){
+      mapa={}; try{ if(doc.exists) mapa=JSON.parse(doc.data().data||'{}')||{}; }catch(e){ mapa={}; }
+      mapa[String(p.id)]=entrada;
+      t.set(ref, {data:JSON.stringify(mapa), actualizado:new Date().toISOString()});
+    });
+  }).then(function(){
+    APROBACIONES_LISTA=mapa;
+    toast('Pedido aprobado: ya se puede bajar');
+    try{ renderHistorial(); }catch(e){}
+    try{ renderListasPrecioAdmin(); }catch(e){}
+    var m=document.getElementById('mDetallePedidoLista'); if(m && m.classList.contains('open')) verDetallePedidoLista(String(p.id));
+  }).catch(function(e){ console.log(e); alert('No se pudo guardar la aprobacion (sin conexion). Intenta de nuevo.'); });
+}
+
+// Etiqueta para tarjetas y detalle de pedidos
+function htmlEstadoListaPedido(p, conBoton){
+  if(!p || !p.controlLista || !p.controlLista.fuera || p.anulado) return '';
+  var c=p.controlLista;
+  if(pedidoPendienteLista(p)){
+    return '<div style="margin:4px 0 6px 24px;background:#FFF3CD;border-radius:6px;padding:5px 8px;font-size:11px;color:#856404">'+
+      '⏳ <strong>Precio '+p.listaPrecio+'</strong> (asignada: Precio '+c.listaAsignada+') · pendiente de aprobacion 01/20'+(c.motivo?' · Motivo: '+escUbic(c.motivo):'')+
+      (conBoton && puedeAprobarListas()?' <button onclick="event.stopPropagation();aprobarListaPedido(&quot;'+p.id+'&quot;)" style="margin-left:6px;background:var(--verde);color:#fff;border:none;border-radius:5px;padding:2px 8px;font-size:11px;font-weight:600;cursor:pointer">Aprobar</button>':'')+
+    '</div>';
+  }
+  var ap=aprobacionListaPedido(p);
+  return '<div style="margin:4px 0 6px 24px;font-size:11px;color:var(--verde)">✓ Precio '+p.listaPrecio+' (asignada: Precio '+c.listaAsignada+') aprobado por '+escUbic((ap&&ap.por)||'')+'</div>';
+}
+
+// ═══ Admin > Listas de precio ═══
+var LP_PEDIDOS=[];   // pedidos de todos los vendedores para la vista de admin
+function tiposProfitConConteo(){
+  var m={};
+  CLIENTES_PROFIT.forEach(function(c){ if(c.inactivo) return; var t=((c.pf||{}).TIPO||'').trim(); m[t]=(m[t]||0)+1; });
+  return m;
+}
+function selectLista(id, valor, extra){
+  var h='<select id="'+id+'" '+(extra||'')+' '+(puedeAprobarListas()?'':'disabled')+'>';
+  for(var n=1;n<=5;n++) h+='<option value="'+n+'" '+(parseInt(valor)===n?'selected':'')+'>Precio '+n+'</option>';
+  return h+'</select>';
+}
+function renderListasPrecioAdmin(){
+  var cont=document.getElementById('lpAdminContenido');
+  if(!cont) return;
+  var editable=puedeAprobarListas();
+  var tipos=tiposProfitConConteo();
+  var claves=Object.keys(tipos).sort();
+  var h='';
+  // Estado
+  h+='<div class="card"><div class="card-title">Control de lista de precio</div>'+
+    '<label style="display:flex;align-items:center;gap:8px;font-size:14px"><input type="checkbox" id="lpActivo" '+(LISTAS_CFG.activo?'checked':'')+' '+(editable?'':'disabled')+' style="width:18px;height:18px"> Activado</label>'+
+    '<div style="font-size:12px;color:#888;margin-top:6px">Al activarlo, cada pedido toma la lista asignada al cliente. Si el vendedor usa otra, el pedido queda pendiente y no se puede bajar hasta que 01 o 20 lo aprueben.</div></div>';
+  // Tipo -> lista
+  h+='<div class="card"><div class="card-title">Lista por tipo de cliente (Profit)</div>'+
+    '<div style="font-size:12px;color:#888;margin-bottom:8px">Tipos encontrados en la base de clientes cargada de Profit.</div>';
+  if(!claves.length) h+='<div style="color:#aaa;font-size:13px">No hay clientes de Profit cargados.</div>';
+  claves.forEach(function(t, i){
+    h+='<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--borde);font-size:13px">'+
+      '<span><strong>'+(t?escUbic(t):'(sin tipo)')+'</strong> <span style="color:#888">· '+tipos[t]+' cliente(s)</span></span>'+
+      selectLista('lpTipo_'+i, (LISTAS_CFG.tipos||{})[t]||'', 'data-tipo="'+escUbic(t)+'" class="lp-tipo-sel"')+'</div>';
+  });
+  h+='<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">'+
+    '<div class="field" style="flex:1;min-width:150px"><label>Tipo sin lista definida</label>'+selectLista('lpDefecto', LISTAS_CFG.defecto||1)+'</div>'+
+    '<div class="field" style="flex:1;min-width:150px"><label>Clientes nuevos (aun no en Profit)</label>'+selectLista('lpNuevos', LISTAS_CFG.nuevos||1)+'</div></div>'+
+    (editable?'<button class="btn btn-p btn-sm" onclick="guardarConfigListas()">Guardar configuracion</button>':'<div style="font-size:12px;color:#888">Solo 01 y 20 pueden modificar.</div>')+
+  '</div>';
+  // Excepciones
+  var ex=LISTAS_CFG.excepciones||{};
+  var exIds=Object.keys(ex);
+  h+='<div class="card"><div class="card-title">Excepciones por cliente ('+exIds.length+')</div>'+
+    '<div style="font-size:12px;color:#888;margin-bottom:8px">Para un cliente puntual que deba ir en otra lista distinta a la de su tipo.</div>';
+  if(editable){
+    h+='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">'+
+      '<div class="field" style="flex:2;min-width:160px;margin:0"><label>Codigo de cliente</label><input type="text" id="lpExCli" placeholder="Ej: 0267" oninput="lpPreviewCliente()"></div>'+
+      '<div class="field" style="flex:1;min-width:110px;margin:0"><label>Lista</label>'+selectLista('lpExLista',1)+'</div>'+
+      '<div class="field" style="flex:3;min-width:180px;margin:0"><label>Motivo</label><input type="text" id="lpExMotivo"></div>'+
+      '<button class="btn btn-p btn-sm" onclick="guardarExcepcionLista()">Agregar</button></div>'+
+      '<div id="lpExPreview" style="font-size:12px;color:#666;margin:-4px 0 8px"></div>';
+  }
+  exIds.sort().forEach(function(id){
+    var e=ex[id], tp=tipoProfitCliente(id), nom=nombreClienteLP(id);
+    h+='<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--borde);font-size:12px">'+
+      '<span><strong>'+escUbic(id)+'</strong> '+escUbic(nom)+'<div style="color:#888">Precio '+e.lp+' · tipo '+escUbic(tp.tipo||'-')+' · '+escUbic(e.motivo||'')+' · '+escUbic(e.por||'')+' '+escUbic(e.fecha||'')+'</div></span>'+
+      (editable?'<button class="btn btn-s btn-sm" onclick="quitarExcepcionLista(&quot;'+escUbic(id)+'&quot;)">Quitar</button>':'')+'</div>';
+  });
+  h+='</div>';
+  // Pendientes y reporte
+  h+='<div class="card"><div class="card-title">Pedidos fuera de lista</div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">'+
+      '<div class="field" style="margin:0"><label>Desde</label><input type="date" id="lpDesde"></div>'+
+      '<div class="field" style="margin:0"><label>Hasta</label><input type="date" id="lpHasta"></div>'+
+      '<div class="field" style="margin:0"><label>Mostrar</label><select id="lpFiltro"><option value="pendientes">Pendientes de aprobacion</option><option value="todos">Todos los fuera de lista</option></select></div>'+
+      '<button class="btn btn-p btn-sm" onclick="cargarReporteFueraLista()">Ver</button>'+
+      '<button class="btn btn-s btn-sm" onclick="imprimirReporteFueraLista()">🖨 Imprimir</button>'+
+      '<button class="btn btn-s btn-sm" onclick="excelReporteFueraLista()">Excel</button>'+
+    '</div><div id="lpReporte"></div></div>';
+  // Historial de cambios
+  var hist=(LISTAS_CFG.historial||[]).slice(-40).reverse();
+  h+='<div class="card"><div class="card-title">Historial de cambios de configuracion</div>'+
+    (hist.length?hist.map(function(x){ return '<div style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--borde)">'+escUbic(x.fecha)+' · '+escUbic(x.por)+' · '+escUbic(x.cambio)+'</div>'; }).join(''):'<div style="color:#aaa;font-size:13px">Sin cambios registrados</div>')+'</div>';
+  var desdeAnt=(document.getElementById('lpDesde')||{}).value, hastaAnt=(document.getElementById('lpHasta')||{}).value, filtroAnt=(document.getElementById('lpFiltro')||{}).value;
+  cont.innerHTML=h;
+  var hoy=new Date(), iso=function(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+  document.getElementById('lpDesde').value=desdeAnt||iso(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
+  document.getElementById('lpHasta').value=hastaAnt||iso(hoy);
+  if(filtroAnt) document.getElementById('lpFiltro').value=filtroAnt;
+  cargarReporteFueraLista();
+}
+function nombreClienteLP(id){
+  for(var i=0;i<CLIENTES_PROFIT.length;i++) if(CLIENTES_PROFIT[i].id===id) return CLIENTES_PROFIT[i].nombre||'';
+  for(var j=0;j<CLIENTES.length;j++) if(CLIENTES[j].id===id) return CLIENTES[j].nombre||'';
+  return '';
+}
+function lpPreviewCliente(){
+  var id=document.getElementById('lpExCli').value.trim(), el=document.getElementById('lpExPreview');
+  if(!id){ el.textContent=''; return; }
+  var nom=nombreClienteLP(id), tp=tipoProfitCliente(id), asig=listaAsignadaCliente(id);
+  el.textContent=nom?(nom+' · tipo '+(tp.tipo||'-')+(asig?' · hoy le toca Precio '+asig.lp:'')):'No se encontro ese codigo';
+}
+// Guarda la configuracion con una transaccion y deja registro del cambio
+function guardarListasCfg(mutar, descripcion){
+  var ref=db.collection('config').doc('listas_precio');
+  var cfg=null;
+  return db.runTransaction(function(t){
+    return t.get(ref).then(function(doc){
+      cfg={activo:false,tipos:{},defecto:1,nuevos:1,excepciones:{},historial:[]};
+      try{ if(doc.exists) cfg=Object.assign(cfg, JSON.parse(doc.data().data||'{}')); }catch(e){}
+      mutar(cfg);
+      cfg.historial=(cfg.historial||[]).concat([{fecha:new Date().toLocaleString('es-VE'), por:VEND.nombre+' (VEND '+VEND.codigo+')', cambio:descripcion}]).slice(-300);
+      t.set(ref, {data:JSON.stringify(cfg), actualizado:new Date().toISOString()});
+    });
+  }).then(function(){ LISTAS_CFG=cfg; return cfg; });
+}
+function guardarConfigListas(){
+  if(!puedeAprobarListas()) return;
+  var activo=document.getElementById('lpActivo').checked;
+  var tipos={};
+  document.querySelectorAll('.lp-tipo-sel').forEach(function(s){ tipos[s.getAttribute('data-tipo')]=parseInt(s.value); });
+  var defecto=parseInt(document.getElementById('lpDefecto').value)||1;
+  var nuevos=parseInt(document.getElementById('lpNuevos').value)||1;
+  var cambios=[];
+  if(!!LISTAS_CFG.activo!==activo) cambios.push(activo?'Control ACTIVADO':'Control DESACTIVADO');
+  Object.keys(tipos).forEach(function(t){ if(parseInt((LISTAS_CFG.tipos||{})[t])!==tipos[t]) cambios.push('Tipo '+(t||'(sin tipo)')+': Precio '+((LISTAS_CFG.tipos||{})[t]||'-')+' -> Precio '+tipos[t]); });
+  if(parseInt(LISTAS_CFG.defecto)!==defecto) cambios.push('Lista por defecto -> Precio '+defecto);
+  if(parseInt(LISTAS_CFG.nuevos)!==nuevos) cambios.push('Clientes nuevos -> Precio '+nuevos);
+  if(!cambios.length){ toast('No hay cambios'); return; }
+  guardarListasCfg(function(c){ c.activo=activo; c.tipos=Object.assign(c.tipos||{}, tipos); c.defecto=defecto; c.nuevos=nuevos; }, cambios.join('; '))
+    .then(function(){ toast('Configuracion guardada'); renderListasPrecioAdmin(); })
+    .catch(function(e){ console.log(e); alert('No se pudo guardar (sin conexion). Intenta de nuevo.'); });
+}
+function guardarExcepcionLista(){
+  if(!puedeAprobarListas()) return;
+  var id=document.getElementById('lpExCli').value.trim();
+  var lp=parseInt(document.getElementById('lpExLista').value)||1;
+  var motivo=document.getElementById('lpExMotivo').value.trim();
+  if(!id || !nombreClienteLP(id)){ toast('Codigo de cliente no encontrado'); return; }
+  if(!motivo){ toast('Indica el motivo'); return; }
+  guardarListasCfg(function(c){ c.excepciones=c.excepciones||{}; c.excepciones[id]={lp:lp, motivo:motivo, por:VEND.nombre+' (VEND '+VEND.codigo+')', fecha:new Date().toLocaleString('es-VE')}; },
+    'Excepcion cliente '+id+' ('+nombreClienteLP(id)+') -> Precio '+lp+': '+motivo)
+    .then(function(){ toast('Excepcion guardada'); renderListasPrecioAdmin(); })
+    .catch(function(){ alert('No se pudo guardar (sin conexion).'); });
+}
+function quitarExcepcionLista(id){
+  if(!puedeAprobarListas()) return;
+  if(!confirm('¿Quitar la excepcion del cliente '+id+'? Volvera a la lista de su tipo.')) return;
+  guardarListasCfg(function(c){ if(c.excepciones) delete c.excepciones[id]; }, 'Quitada excepcion cliente '+id)
+    .then(function(){ toast('Excepcion quitada'); renderListasPrecioAdmin(); })
+    .catch(function(){ alert('No se pudo guardar (sin conexion).'); });
+}
+
+// --- Reporte de pedidos fuera de lista ---
+// Diferencia: lo que se habria facturado con la lista asignada (precios
+// actuales de esa lista) menos lo que realmente se cobro en el pedido.
+function diferenciaListaPedido(p, lpAsig){
+  var dif=0;
+  Object.keys(p.items||{}).forEach(function(id){
+    var prod=null; for(var j=0;j<PRODUCTOS.length;j++){ if(PRODUCTOS[j].id===id){ prod=PRODUCTOS[j]; break; } }
+    if(!prod) return;
+    var q=p.items[id]||0;
+    var usado=precioUnitarioPedido(p, id, prod);
+    var asig=lpAsig===2?prod.precio2:lpAsig===3?prod.precio3:lpAsig===4?prod.precio4:lpAsig===5?prod.precio5:prod.precio1;
+    dif+=q*((asig||0)-(usado||0));
+  });
+  return Math.round(dif*100)/100;
+}
+var LP_REPORTE=[];
+function cargarReporteFueraLista(){
+  var el=document.getElementById('lpReporte'); if(!el) return;
+  el.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:10px">Cargando pedidos...</div>';
+  cargarConfigListas(function(){
+    cargarTodosFirebase(function(todos){
+      LP_PEDIDOS=todos||[];
+      renderReporteFueraLista();
+    });
+  });
+}
+function renderReporteFueraLista(){
+  var el=document.getElementById('lpReporte'); if(!el) return;
+  var desde=document.getElementById('lpDesde').value, hasta=document.getElementById('lpHasta').value;
+  var soloPend=document.getElementById('lpFiltro').value==='pendientes';
+  var filas=[];
+  LP_PEDIDOS.forEach(function(p){
+    if(p.anulado) return;
+    var f=fechaToISO(p.fecha);
+    if(!soloPend){ if(desde && f<desde) return; if(hasta && f>hasta) return; }
+    var lp=parseInt(p.listaPrecio)||1;
+    var asigLp, estado;
+    if(p.controlLista){
+      if(!p.controlLista.fuera) return;
+      asigLp=p.controlLista.listaAsignada;
+      estado=pedidoPendienteLista(p)?'Pendiente':'Aprobado';
+    } else {
+      // Pedido anterior al control: se compara con la lista que le toca hoy
+      var a=listaAsignadaCliente(p.cliente&&p.cliente.id);
+      if(!a || a.lp===lp) return;
+      asigLp=a.lp; estado='Anterior al control';
+    }
+    if(soloPend && estado!=='Pendiente') return;
+    var ap=aprobacionListaPedido(p);
+    filas.push({p:p, fecha:p.fecha, vend:p.vendedor, vendNom:p.vendedorNombre||'', cliId:p.cliente&&p.cliente.id, cli:p.cliente&&p.cliente.nombre,
+      lp:lp, asig:asigLp, monto:p.monto||0, dif:diferenciaListaPedido(p, asigLp), estado:estado,
+      motivo:(p.controlLista&&p.controlLista.motivo)||'', aprobadoPor:ap?ap.por:''});
+  });
+  filas.sort(function(a,b){ return fechaToISO(a.fecha)<fechaToISO(b.fecha)?1:-1; });
+  LP_REPORTE=filas;
+  if(!filas.length){ el.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:10px">'+(soloPend?'No hay pedidos pendientes de aprobacion':'Sin pedidos fuera de lista en el periodo')+'</div>'; return; }
+  var totDif=0, porVend={};
+  filas.forEach(function(r){ totDif+=r.dif; if(!porVend[r.vend]) porVend[r.vend]={n:0,dif:0,nom:r.vendNom}; porVend[r.vend].n++; porVend[r.vend].dif+=r.dif; });
+  var h='<div style="font-size:13px;margin-bottom:8px"><strong>'+filas.length+'</strong> pedido(s) · diferencia contra la lista asignada: <strong style="color:var(--rojo)">$'+formatearNumeroConMiles(totDif,2)+'</strong> <span style="font-size:11px;color:#888">(aprox., con los precios actuales de la lista asignada)</span></div>';
+  if(!soloPend){
+    h+='<div style="font-size:12px;margin-bottom:8px">'+Object.keys(porVend).sort().map(function(v){ return 'VEND '+v+' '+escUbic(porVend[v].nom)+': '+porVend[v].n+' ped. · $'+formatearNumeroConMiles(porVend[v].dif,2); }).join('<br>')+'</div>';
+  }
+  h+=filas.map(function(r){
+    return '<div class="hist-card" style="border-left:3px solid '+(r.estado==='Pendiente'?'var(--ambar)':(r.estado==='Aprobado'?'var(--verde)':'#bbb'))+';cursor:pointer" onclick="verDetallePedidoLista(&quot;'+r.p.id+'&quot;)">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px"><strong style="font-size:13px">'+escUbic(r.cli)+'</strong><span style="font-size:11px;color:#888">'+escUbic(r.fecha)+'</span></div>'+
+      '<div style="font-size:12px;color:#666">Cod '+escUbic(r.cliId)+' · VEND '+escUbic(r.vend)+' · Precio '+r.lp+' (asignada Precio '+r.asig+') · $'+formatearNumeroConMiles(r.monto,2)+' · dif. $'+formatearNumeroConMiles(r.dif,2)+'</div>'+
+      '<div style="font-size:12px;margin-top:2px"><strong>'+r.estado+'</strong>'+(r.motivo?' · Motivo: '+escUbic(r.motivo):'')+(r.aprobadoPor?' · Aprobado por '+escUbic(r.aprobadoPor):'')+
+      (r.estado==='Pendiente' && puedeAprobarListas()?' <button onclick="event.stopPropagation();aprobarListaPedido(&quot;'+r.p.id+'&quot;)" style="margin-left:6px;background:var(--verde);color:#fff;border:none;border-radius:5px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer">Aprobar</button>'+
+        ' <button onclick="event.stopPropagation();editarPedidoDesdeListas(&quot;'+r.p.id+'&quot;)" style="background:var(--azul-c);color:var(--azul);border:none;border-radius:5px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer">Corregir</button>':'')+
+      '</div></div>';
+  }).join('');
+  el.innerHTML=h;
+}
+// "Corregir": abre el pedido en el editor (ahi se puede volver a la lista asignada)
+function editarPedidoDesdeListas(pid){
+  var existe=PEDIDOS.some(function(x){ return String(x.id)===String(pid); });
+  if(!existe){
+    var p=LP_PEDIDOS.find(function(x){ return String(x.id)===String(pid); });
+    if(p) PEDIDOS.push(p);
+  }
+  editarPedido(pid);
+}
+function filasExportFueraLista(){
+  return [['Fecha','Vendedor','Cod. cliente','Cliente','Lista usada','Lista asignada','Monto pedido','Diferencia vs asignada','Estado','Motivo','Aprobado por']].concat(
+    LP_REPORTE.map(function(r){ return [r.fecha,'VEND '+r.vend+' '+r.vendNom,r.cliId,r.cli,'Precio '+r.lp,'Precio '+r.asig,Math.round(r.monto*100)/100,r.dif,r.estado,r.motivo,r.aprobadoPor]; }));
+}
+function imprimirReporteFueraLista(){
+  if(!LP_REPORTE.length){ toast('No hay datos para imprimir'); return; }
+  var f=filasExportFueraLista();
+  var tot=LP_REPORTE.reduce(function(s,r){ return s+r.dif; },0);
+  var tabla='<table style="width:100%;border-collapse:collapse;font-size:10px"><thead><tr>'+f[0].map(function(c){ return '<th style="border-bottom:1px solid #999;text-align:left;padding:4px;background:#f3f4f8">'+escUbic(c)+'</th>'; }).join('')+'</tr></thead><tbody>'+
+    f.slice(1).map(function(r){ return '<tr>'+r.map(function(c){ return '<td style="border-bottom:1px solid #ddd;padding:4px">'+escUbic(typeof c==='number'?formatearNumeroConMiles(c,2):c)+'</td>'; }).join('')+'</tr>'; }).join('')+
+    '<tr><td colspan="7" style="padding:4px;font-weight:700;text-align:right">TOTAL</td><td style="padding:4px;font-weight:700">'+formatearNumeroConMiles(tot,2)+'</td><td colspan="3"></td></tr></tbody></table>';
+  var titulo='Pedidos fuera de lista de precio';
+  var sub=(document.getElementById('lpFiltro').value==='pendientes'?'Pendientes de aprobacion':('Del '+document.getElementById('lpDesde').value+' al '+document.getElementById('lpHasta').value))+' · Impreso el '+new Date().toLocaleString('es-VE');
+  imprimirHtmlSimple(titulo, sub, tabla);
+}
+function imprimirHtmlSimple(titulo, sub, cuerpo){
+  var html='<!DOCTYPE html><html><head><meta charset="UTF-8"><title>'+escUbic(titulo)+'</title><style>body{font-family:Arial,sans-serif;margin:16px;color:#222}h2{margin:0 0 4px;font-size:16px}.s{font-size:11px;color:#666;margin-bottom:10px}@page{size:landscape;margin:10mm}</style></head><body><h2>'+escUbic(titulo)+'</h2><div class="s">'+escUbic(sub)+'</div>'+cuerpo+'</body></html>';
+  var fr=document.getElementById('lpPrintFrame'); if(fr) fr.parentNode.removeChild(fr);
+  fr=document.createElement('iframe'); fr.id='lpPrintFrame'; fr.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(fr);
+  var w=fr.contentWindow; w.document.open(); w.document.write(html); w.document.close();
+  setTimeout(function(){ try{ w.focus(); w.print(); }catch(e){ toast('No se pudo abrir la impresion'); } }, 250);
+}
+function excelReporteFueraLista(){
+  if(!LP_REPORTE.length){ toast('No hay datos para exportar'); return; }
+  if(typeof XLSX==='undefined'){ toast('Excel no disponible'); return; }
+  var wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(filasExportFueraLista());
+  ws['!cols']=[{wch:12},{wch:22},{wch:10},{wch:32},{wch:11},{wch:13},{wch:13},{wch:16},{wch:18},{wch:36},{wch:24}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Fuera de lista');
+  XLSX.writeFile(wb, 'pedidos_fuera_de_lista.xlsx');
+  toast('Excel generado');
 }
 
 function resetPedido(){
@@ -4223,6 +4701,7 @@ function mostrarPaso2ConInventarioFresco(){
     ocultarLoading();
     document.getElementById('paso1').classList.add('hidden');
     document.getElementById('paso2').classList.remove('hidden');
+    prepararListaPrecioPedido(pedido.cliente);
     renderProds();
   });
 }
@@ -4737,6 +5216,8 @@ function abrirConfirmar(){
 function abrirConfirmarInterno(){
   _pedidoYaGuardado=false; // permitir un nuevo guardado para este pedido
   var lp=parseInt(document.getElementById('listaPrecio').value)||1;
+  var motivoListaPed=validarMotivoListaPedido(lp);
+  if(motivoListaPed===null) return;
   var fp=document.getElementById('fPago').value;
   var ff=document.getElementById('fFact').value;
   var promo=document.getElementById('fPromo').value;
@@ -4814,7 +5295,7 @@ function abrirConfirmarInterno(){
     monto:monto,montoBruto:montoBruto,lp:lp,ivaPct:ivaC.pct,ivaMonto:ivaC.iva,total:ivaC.total,
     descuentosItem:JSON.parse(JSON.stringify(DESCUENTOS_ITEM)),descuentoGeneralPct:descGeneralPct,
     montoDescuentoGeneral:montoDescGeneral,preciosUnitarios:preciosUnitariosConf,
-    bonificacionesUnidades:promosInfoConf.bonificacionesUnidades};
+    bonificacionesUnidades:promosInfoConf.bonificacionesUnidades, motivoLista:motivoListaPed};
   var alertaHtml=esNuevo(pedido.cliente)?'<div class="alerta-nvo">CLIENTE NUEVO - crear en Profit antes de facturar</div>':'';
   var cli=pedido.cliente;
   document.getElementById('resumenPed').innerHTML=
@@ -4831,6 +5312,7 @@ function abrirConfirmarInterno(){
     '<div class="row-sb"><span class="k">Pago</span><span class="v">'+(FP_LABELS[fp]||fp)+'</span></div>'+
     '<div class="row-sb"><span class="k">Tipo de Pedido</span><span class="v">'+(FF_LABELS[ff]||ff)+'</span></div>'+
     '<div class="row-sb"><span class="k">Lista precio</span><span class="v">Precio '+lp+'</span></div>'+
+    (function(){ var a=listaAsignadaCliente(cli.id); return (a&&a.lp!==lp)?'<div style="background:#FFF3CD;border-radius:6px;padding:6px 8px;font-size:12px;color:#856404;margin:4px 0">⚠ Fuera de la lista asignada (Precio '+a.lp+')'+(puedeAprobarListas()?' · queda aprobado por ti':' · quedara pendiente de aprobacion de 01/20')+(motivoListaPed?' · Motivo: '+escUbic(motivoListaPed):'')+'</div>':''; })()+
     (promo?'<div class="row-sb"><span class="k">Promo</span><span class="v">'+promo+'</span></div>':'')+
     (obs?'<div class="row-sb"><span class="k">Obs</span><span class="v">'+obs+'</span></div>':'');
   document.getElementById('mConfirmar').classList.add('open');
@@ -4888,6 +5370,7 @@ function crearObj(){
     bonificacionesUnidades:t.bonificacionesUnidades||{},
     listaPrecio:t.lp,vendedor:VEND.codigo,vendedorNombre:VEND.nombre,
     zona:VEND.zona,status:'pendiente'};
+  aplicarControlListaPedido(obj, t.motivoLista||'');
   if(pedido.bloqueoDeudaOmitido){
     obj.bloqueoDeudaOmitido=true;
     obj.observacionBloqueoDeuda=pedido.observacionBloqueoDeuda;
@@ -5099,7 +5582,7 @@ function getPedidosFiltrados(){
 }
 
 function getPedidosSeleccionados(){
-  return getPedidosFiltrados().filter(function(p){ return p._sel; });
+  return filtrarPendientesListaAlBajar(getPedidosFiltrados().filter(function(p){ return p._sel; }));
 }
 
 function marcarEnviados(pedidos){
@@ -5223,6 +5706,7 @@ function renderPedidoCard(p){
     '</div>' +
     '<div style="font-size:11px;color:var(--azul);font-weight:600;margin-left:24px;margin-bottom:2px">Cod: '+p.cliente.id+(p.cliente.rif?' &nbsp;|&nbsp; '+p.cliente.rif:'')+'</div>' +
     '<div style="font-size:12px;color:#666;margin-bottom:6px;margin-left:24px">'+itemsTxt+'</div>' +
+    htmlEstadoListaPedido(p, true) +
     '<div style="display:flex;justify-content:space-between;align-items:center;margin-left:24px;flex-wrap:wrap;gap:6px">' +
       '<span style="font-size:15px;font-weight:700;color:'+(anulado?'#aaa':'var(--azul)')+'">$'+ivaInfoPedido(p).total.toFixed(2)+' &nbsp;'+p.bultos+' btos'+(ivaInfoPedido(p).pct>0?'<span style="display:block;font-size:10px;font-weight:400;color:#888">Subtotal $'+p.monto.toFixed(2)+' + IVA '+ivaInfoPedido(p).pct+'% $'+ivaInfoPedido(p).iva.toFixed(2)+'</span>':'')+'</span>' +
       '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
@@ -5313,6 +5797,7 @@ function verDetallePedidoLista(id){
     '<div class="row-sb"><span class="k">Pago</span><span class="v">'+(ped.formaPagoL||ped.formaPago)+'</span></div>'+
     '<div class="row-sb"><span class="k">Tipo de Pedido</span><span class="v">'+(ped.tipoFactL||ped.tipoFact)+'</span></div>'+
     '<div class="row-sb"><span class="k">Lista precio</span><span class="v">Precio '+lp+'</span></div>'+
+    htmlEstadoListaPedido(ped, true).replace('margin:4px 0 6px 24px','margin:4px 0 6px 0')+
     (ped.promo?'<div class="row-sb"><span class="k">Promo</span><span class="v">'+ped.promo+'</span></div>':'')+
     (ped.obs?'<div class="row-sb"><span class="k">Obs</span><span class="v">'+ped.obs+'</span></div>':'')+
     (ped.motivoAnulacion?'<div class="row-sb"><span class="k">Motivo anulacion</span><span class="v" style="color:var(--rojo)">'+ped.motivoAnulacion+'</span></div>':'');
@@ -7394,6 +7879,11 @@ function recalcularEdicionPrecios(){
   if(!pedidoEditandoId) return;
   var lpEl=document.getElementById('eListaPrecio');
   if(!lpEl) return;
+  if(!document.getElementById('eListaAviso') && lpEl.parentNode){
+    var avisoL=document.createElement('div'); avisoL.id='eListaAviso';
+    lpEl.parentNode.parentNode.insertBefore(avisoL, lpEl.parentNode.nextSibling);
+  }
+  try{ actualizarAvisoListaEdicion(); }catch(e){ console.log(e); }
   var lp=parseInt(lpEl.value)||1;
 
   // Leer las cantidades actuales del formulario para recalcular que
@@ -7442,6 +7932,8 @@ function recalcularEdicionPrecios(){
 
 function guardarEdicion(){
   if(!pedidoEditandoId) return;
+  if(!motivoListaEdicionValido()) return;
+  var motivoListaEd=((document.getElementById('eListaMotivo')||{}).value||'').trim();
   for(var i=0;i<PEDIDOS.length;i++){
     if(String(PEDIDOS[i].id)===String(pedidoEditandoId)){
       var ped = PEDIDOS[i];
@@ -7529,6 +8021,7 @@ function guardarEdicion(){
       ped.bultos = bultos;
       ped.monto = monto;
       ped.listaPrecio = lp;
+      aplicarControlListaPedido(ped, motivoListaEd);
       ped.formaPago = fp;
       ped.formaPagoL = FP_LABELS[fp] || fp;
       // IVA: un pedido anterior a la reforma (sin ivaPct) sigue sin IVA salvo que se le cambie el tipo
@@ -12230,7 +12723,7 @@ function ajustarModoCargaCxC(){
 }
 
 function adminTab(tab){
-  var tabs=['inventario','precios','vendedores','clientes','docs','cxc','historico','reposicion','comisiones','tasas','iva','despacho'];
+  var tabs=['inventario','precios','vendedores','clientes','docs','cxc','historico','reposicion','comisiones','tasas','iva','despacho','listas'];
   for(var i=0;i<tabs.length;i++){
     var el=document.getElementById('adminTab-'+tabs[i]);
     if(el) el.style.display=(tabs[i]===tab)?'block':'none';
@@ -12242,6 +12735,10 @@ function adminTab(tab){
   if(tab==='inventario') renderAdminInv();
   if(tab==='iva') renderAdminIva();
   if(tab==='despacho') despInit();
+  if(tab==='listas'){
+    document.getElementById('lpAdminContenido').innerHTML='<div style="color:#aaa;text-align:center;padding:12px">Cargando...</div>';
+    cargarConfigListas(renderListasPrecioAdmin);
+  }
   if(tab==='tasas'){
     renderAdminTasasBCV();
     cargarTasasBCV(function(){
@@ -22780,7 +23277,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-11-29-1815';
+var APP_VERSION='2026-11-29-2245';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
