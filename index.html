@@ -832,6 +832,12 @@ input[type=file]:hover{border-color:var(--azul-m)}
           <input type="checkbox" id="cobroRetencionIVA" style="width:16px;height:16px" onchange="calcularValidacionCobro()">
           Hubo retencion de IVA en este pago (75% retenido, solo entra 25% del IVA en dinero)
         </label>
+        <div id="cobroModoRetWrap" class="hidden" style="background:#fff8e6;border:1px solid #f0d98a;border-radius:10px;padding:10px 12px;margin-bottom:10px">
+          <div style="font-size:12px;font-weight:700;color:#5c4400;margin-bottom:6px">Cuadre del descuento con la retencion (01/20)</div>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:6px;cursor:pointer"><input type="radio" name="cobroModoRet" id="cobroModoRet2" value="2" checked onchange="calcularValidacionCobro()" style="margin-top:3px"><span><strong>Modo 2</strong>: descuento sobre lo que se paga en dinero <span id="cobroModoRet2Monto" style="color:#888"></span></span></label>
+          <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;cursor:pointer"><input type="radio" name="cobroModoRet" id="cobroModoRet1" value="1" onchange="calcularValidacionCobro()" style="margin-top:3px"><span><strong>Modo 1</strong>: descuento sobre el total de la factura y luego se resta la retencion <span id="cobroModoRet1Monto" style="color:#888"></span></span></label>
+          <div style="font-size:11px;color:#888;margin-top:6px">El modo queda decidido al registrar. El pago igual queda pendiente de confirmar.</div>
+        </div>
         <div class="field hidden" id="cobroRetencionComprobWrap">
           <label>Comprobante de retencion de IVA (foto o PDF)</label>
           <input type="file" accept="image/*,application/pdf" id="cobroRetencionComprobante" multiple onchange="previewRetencionComprobante()">
@@ -839,6 +845,11 @@ input[type=file]:hover{border-color:var(--azul-m)}
         </div>
       </div>
       <div id="cobroValidacion" style="margin-bottom:10px"></div>
+      <div class="field hidden" id="cobroVendWrap" style="background:var(--azul-c);border-radius:10px;padding:10px 12px">
+        <label>¿A nombre de que vendedor queda este cobro? (comision)</label>
+        <select id="cobroVendSel"></select>
+        <div style="font-size:11px;color:#666;margin-top:4px">El cliente es de otro vendedor. Elige a quien se le cuenta el cobro; quien lo registra queda guardado aparte.</div>
+      </div>
       <div class="field">
         <label>Foto(s) del comprobante</label>
         <input type="file" accept="image/*" id="cobroComprobantes" multiple onchange="previewComprobantesCobro()">
@@ -4060,8 +4071,8 @@ function tipoProfitCliente(cliId){
   return {existe:false, tipo:''};
 }
 // Lista asignada a un cliente, o null si el control esta desactivado
-function listaAsignadaCliente(cliId){
-  if(!LISTAS_CFG.activo || !cliId) return null;
+function listaAsignadaCliente(cliId, ignorarActivo){
+  if((!LISTAS_CFG.activo && !ignorarActivo) || !cliId) return null;
   var ex=(LISTAS_CFG.excepciones||{})[cliId];
   if(ex && ex.lp) return {lp:parseInt(ex.lp), origen:'excepcion', detalle:'Excepcion: '+(ex.motivo||'')};
   var tp=tipoProfitCliente(cliId);
@@ -4251,6 +4262,143 @@ function selectLista(id, valor, extra){
   for(var n=1;n<=5;n++) h+='<option value="'+n+'" '+(parseInt(valor)===n?'selected':'')+'>Precio '+n+'</option>';
   return h+'</select>';
 }
+// ═══ Clientes por lista de precio (Admin > Listas de precio) ═══
+// Todos los clientes (Profit activos + nuevos aun no en Profit) con la lista
+// que les corresponde segun la configuracion, aunque el control este apagado.
+var LP_CLIENTES=[];
+function construirClientesPorLista(){
+  var out=[], vistos={};
+  CLIENTES_PROFIT.forEach(function(c){
+    if(c.inactivo || vistos[c.id]) return;
+    vistos[c.id]=true;
+    var a=listaAsignadaCliente(c.id, true);
+    out.push({id:c.id, nombre:c.nombre||'', rif:c.rif||'', vendedor:c.vendedor||'', tipo:((c.pf||{}).TIPO||'').trim(), lp:a.lp, origen:a.origen, detalle:a.detalle});
+  });
+  CLIENTES.forEach(function(c){
+    if(!c.esNuevo || vistos[c.id]) return;
+    vistos[c.id]=true;
+    var a=listaAsignadaCliente(c.id, true);
+    out.push({id:c.id, nombre:c.nombre||'', rif:c.rif||'', vendedor:c.vendedor||c.creadoPor||'', tipo:'', lp:a.lp, origen:a.origen, detalle:a.detalle});
+  });
+  out.sort(function(x,y){ return x.lp-y.lp || String(x.nombre).localeCompare(String(y.nombre)); });
+  return out;
+}
+var ORIGEN_LISTA_TXT={tipo:'Por tipo', excepcion:'Excepcion', defecto:'Tipo sin lista (defecto)', nuevo:'Cliente nuevo'};
+function normTxtLP(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,''); }
+function htmlClientesPorListaCard(){
+  var vends={};
+  LP_CLIENTES.forEach(function(c){ vends[c.vendedor]=true; });
+  return '<div class="card"><div class="card-title">Clientes por lista de precio</div>'+
+    '<div id="lpCliResumen" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">'+
+      '<div class="field" style="margin:0;flex:2;min-width:180px"><label>Buscar (nombre, codigo o RIF)</label><input type="text" id="lpCliBuscar" oninput="renderClientesPorLista()" placeholder="Ej: bodegon"></div>'+
+      '<div class="field" style="margin:0"><label>Lista</label><select id="lpCliLista" onchange="renderClientesPorLista()"><option value="">Todas</option>'+[1,2,3,4,5].map(function(n){ return '<option value="'+n+'">Precio '+n+'</option>'; }).join('')+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Vendedor</label><select id="lpCliVend" onchange="renderClientesPorLista()"><option value="">Todos</option>'+Object.keys(vends).sort().map(function(v){ return '<option value="'+escUbic(v)+'">VEND '+escUbic(v||'?')+'</option>'; }).join('')+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Origen</label><select id="lpCliOrigen" onchange="renderClientesPorLista()"><option value="">Todos</option><option value="tipo">Por tipo</option><option value="excepcion">Excepciones</option><option value="defecto">Tipo sin lista</option><option value="nuevo">Clientes nuevos</option></select></div>'+
+      '<button class="btn btn-s btn-sm" onclick="imprimirClientesPorLista()">🖨 Imprimir</button>'+
+      '<button class="btn btn-s btn-sm" onclick="excelClientesPorLista()">Excel</button>'+
+    '</div><div id="lpCliTabla"></div></div>';
+}
+function clientesPorListaFiltrados(){
+  var q=normTxtLP((document.getElementById('lpCliBuscar')||{}).value||'').trim();
+  var lp=(document.getElementById('lpCliLista')||{}).value||'';
+  var v=(document.getElementById('lpCliVend')||{}).value||'';
+  var o=(document.getElementById('lpCliOrigen')||{}).value||'';
+  return LP_CLIENTES.filter(function(c){
+    if(lp && String(c.lp)!==lp) return false;
+    if(v && c.vendedor!==v) return false;
+    if(o && c.origen!==o) return false;
+    if(q && normTxtLP(c.nombre+' '+c.id+' '+c.rif).indexOf(q)<0) return false;
+    return true;
+  });
+}
+function filtrarPorListaLP(n){
+  var s=document.getElementById('lpCliLista'); if(!s) return;
+  s.value=(s.value===String(n))?'':String(n);
+  renderClientesPorLista();
+}
+function renderClientesPorLista(){
+  var res=document.getElementById('lpCliResumen'), tab=document.getElementById('lpCliTabla');
+  if(!res || !tab) return;
+  var conteo={};
+  LP_CLIENTES.forEach(function(c){ conteo[c.lp]=(conteo[c.lp]||0)+1; });
+  var sel=(document.getElementById('lpCliLista')||{}).value||'';
+  res.innerHTML=Object.keys(conteo).sort().map(function(n){
+    var act=(sel===String(n));
+    return '<span onclick="filtrarPorListaLP('+n+')" style="cursor:pointer;padding:6px 10px;border-radius:14px;font-size:12px;font-weight:600;'+(act?'background:var(--azul);color:#fff':'background:var(--azul-c);color:var(--azul)')+'">Precio '+n+': '+conteo[n]+' cliente(s)</span>';
+  }).join('');
+  var lista=clientesPorListaFiltrados();
+  if(!lista.length){ tab.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:10px">Sin clientes con ese filtro</div>'; return; }
+  var max=300, vis=lista.slice(0,max);
+  var th=function(t){ return '<th style="text-align:left;padding:5px 6px;background:#f3f4f8;border-bottom:1px solid #ddd;white-space:nowrap">'+t+'</th>'; };
+  var td=function(t,extra){ return '<td style="padding:5px 6px;border-bottom:1px solid #eee;'+(extra||'')+'">'+t+'</td>'; };
+  tab.innerHTML='<div style="font-size:12px;color:#666;margin-bottom:6px">'+lista.length+' cliente(s)'+(lista.length>max?' · se muestran los primeros '+max+' (Imprimir y Excel llevan todos)':'')+'</div>'+
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'+th('Codigo')+th('Cliente')+th('RIF')+th('Vend.')+th('Tipo')+th('Lista')+th('Origen')+'</tr></thead><tbody>'+
+    vis.map(function(c){
+      return '<tr>'+td(escUbic(c.id))+td(escUbic(c.nombre))+td(escUbic(c.rif),'white-space:nowrap')+td(escUbic(c.vendedor))+td(escUbic(c.tipo||'-'))+
+        td('<strong>Precio '+c.lp+'</strong>','white-space:nowrap')+td(escUbic(ORIGEN_LISTA_TXT[c.origen]||c.origen)+(c.origen==='excepcion'?'<div style="font-size:10px;color:#888">'+escUbic(c.detalle.replace(/^Excepcion: /,''))+'</div>':''))+'</tr>';
+    }).join('')+'</tbody></table></div>';
+}
+function filasClientesPorLista(){
+  return [['Codigo','Cliente','RIF','Vendedor','Tipo Profit','Lista asignada','Origen']].concat(
+    clientesPorListaFiltrados().map(function(c){ return [c.id,c.nombre,c.rif,'VEND '+c.vendedor,c.tipo,'Precio '+c.lp,(ORIGEN_LISTA_TXT[c.origen]||c.origen)+(c.origen==='excepcion'?' ('+c.detalle.replace(/^Excepcion: /,'')+')':'')]; }));
+}
+function descFiltroClientesLP(){
+  var p=[];
+  var lp=(document.getElementById('lpCliLista')||{}).value; if(lp) p.push('Precio '+lp);
+  var v=(document.getElementById('lpCliVend')||{}).value; if(v) p.push('VEND '+v);
+  var o=(document.getElementById('lpCliOrigen')||{}).value; if(o) p.push(ORIGEN_LISTA_TXT[o]);
+  var q=(document.getElementById('lpCliBuscar')||{}).value; if(q) p.push('busqueda "'+q+'"');
+  return p.length?p.join(' · '):'Todos los clientes';
+}
+function imprimirClientesPorLista(){
+  var lista=clientesPorListaFiltrados();
+  if(!lista.length){ toast('No hay clientes para imprimir'); return; }
+  // Agrupado por lista, con subtotal de clientes
+  var grupos={};
+  lista.forEach(function(c){ (grupos[c.lp]=grupos[c.lp]||[]).push(c); });
+  var cuerpo='';
+  Object.keys(grupos).sort().forEach(function(n){
+    cuerpo+='<h3 style="font-size:13px;margin:14px 0 4px">Precio '+n+' — '+grupos[n].length+' cliente(s)</h3>'+
+      '<table style="width:100%;border-collapse:collapse;font-size:10px"><thead><tr>'+['Codigo','Cliente','RIF','Vend.','Tipo','Origen'].map(function(h){ return '<th style="text-align:left;border-bottom:1px solid #999;padding:3px;background:#f3f4f8">'+h+'</th>'; }).join('')+'</tr></thead><tbody>'+
+      grupos[n].map(function(c){ return '<tr>'+[c.id,c.nombre,c.rif,c.vendedor,c.tipo||'-',(ORIGEN_LISTA_TXT[c.origen]||c.origen)+(c.origen==='excepcion'?' ('+c.detalle.replace(/^Excepcion: /,'')+')':'')].map(function(x){ return '<td style="border-bottom:1px solid #ddd;padding:3px">'+escUbic(x)+'</td>'; }).join('')+'</tr>'; }).join('')+
+      '</tbody></table>';
+  });
+  imprimirHtmlSimple('Clientes por lista de precio', descFiltroClientesLP()+' · '+lista.length+' cliente(s) · Impreso el '+new Date().toLocaleString('es-VE')+(LISTAS_CFG.activo?'':' · (control de lista desactivado)'), cuerpo);
+}
+function excelClientesPorLista(){
+  var f=filasClientesPorLista();
+  if(f.length<2){ toast('No hay clientes para exportar'); return; }
+  if(typeof XLSX==='undefined'){ toast('Excel no disponible'); return; }
+  var wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet([['Clientes por lista de precio'],[descFiltroClientesLP()],[]].concat(f));
+  ws['!cols']=[{wch:10},{wch:42},{wch:16},{wch:10},{wch:12},{wch:14},{wch:40}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Clientes por lista');
+  XLSX.writeFile(wb, 'clientes_por_lista_de_precio.xlsx');
+  toast('Excel generado');
+}
+
+// --- Buscador de cliente por nombre / codigo / RIF (excepciones) ---
+function buscarClienteExcepcionLP(){
+  var q=normTxtLP(document.getElementById('lpExCli').value).trim();
+  var box=document.getElementById('lpExSugerencias');
+  document.getElementById('lpExCliId').value='';
+  document.getElementById('lpExPreview').textContent='';
+  if(q.length<2){ box.innerHTML=''; box.style.display='none'; return; }
+  var res=construirClientesPorLista().filter(function(c){ return normTxtLP(c.nombre+' '+c.id+' '+c.rif).indexOf(q)>=0; }).slice(0,12);
+  if(!res.length){ box.innerHTML='<div style="padding:8px;color:#aaa;font-size:12px">Sin resultados</div>'; box.style.display='block'; return; }
+  box.innerHTML=res.map(function(c){
+    return '<div onclick="elegirClienteExcepcionLP(&quot;'+escUbic(c.id)+'&quot;)" style="padding:7px 9px;border-bottom:1px solid #eee;cursor:pointer;font-size:12px"><strong>'+escUbic(c.nombre)+'</strong><div style="color:#888">Cod '+escUbic(c.id)+' · '+escUbic(c.rif)+' · VEND '+escUbic(c.vendedor)+' · hoy: Precio '+c.lp+'</div></div>';
+  }).join('');
+  box.style.display='block';
+}
+function elegirClienteExcepcionLP(id){
+  var nom=nombreClienteLP(id), tp=tipoProfitCliente(id), a=listaAsignadaCliente(id, true);
+  document.getElementById('lpExCliId').value=id;
+  document.getElementById('lpExCli').value=nom+' ('+id+')';
+  var box=document.getElementById('lpExSugerencias'); box.innerHTML=''; box.style.display='none';
+  document.getElementById('lpExPreview').textContent='Cod '+id+' · tipo '+(tp.tipo||'-')+' · hoy le toca Precio '+a.lp+' ('+(ORIGEN_LISTA_TXT[a.origen]||a.origen)+')';
+}
+
 function renderListasPrecioAdmin(){
   var cont=document.getElementById('lpAdminContenido');
   if(!cont) return;
@@ -4283,7 +4431,8 @@ function renderListasPrecioAdmin(){
     '<div style="font-size:12px;color:#888;margin-bottom:8px">Para un cliente puntual que deba ir en otra lista distinta a la de su tipo.</div>';
   if(editable){
     h+='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">'+
-      '<div class="field" style="flex:2;min-width:160px;margin:0"><label>Codigo de cliente</label><input type="text" id="lpExCli" placeholder="Ej: 0267" oninput="lpPreviewCliente()"></div>'+
+      '<div class="field" style="flex:2;min-width:200px;margin:0;position:relative"><label>Cliente (nombre, codigo o RIF)</label><input type="text" id="lpExCli" placeholder="Escribe para buscar..." oninput="buscarClienteExcepcionLP()" autocomplete="off"><input type="hidden" id="lpExCliId">'+
+        '<div id="lpExSugerencias" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:30;background:#fff;border:1px solid var(--borde);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.12);max-height:260px;overflow-y:auto"></div></div>'+
       '<div class="field" style="flex:1;min-width:110px;margin:0"><label>Lista</label>'+selectLista('lpExLista',1)+'</div>'+
       '<div class="field" style="flex:3;min-width:180px;margin:0"><label>Motivo</label><input type="text" id="lpExMotivo"></div>'+
       '<button class="btn btn-p btn-sm" onclick="guardarExcepcionLista()">Agregar</button></div>'+
@@ -4296,6 +4445,9 @@ function renderListasPrecioAdmin(){
       (editable?'<button class="btn btn-s btn-sm" onclick="quitarExcepcionLista(&quot;'+escUbic(id)+'&quot;)">Quitar</button>':'')+'</div>';
   });
   h+='</div>';
+  // Clientes por lista
+  LP_CLIENTES=construirClientesPorLista();
+  h+=htmlClientesPorListaCard();
   // Pendientes y reporte
   h+='<div class="card"><div class="card-title">Pedidos fuera de lista</div>'+
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">'+
@@ -4311,11 +4463,14 @@ function renderListasPrecioAdmin(){
   h+='<div class="card"><div class="card-title">Historial de cambios de configuracion</div>'+
     (hist.length?hist.map(function(x){ return '<div style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--borde)">'+escUbic(x.fecha)+' · '+escUbic(x.por)+' · '+escUbic(x.cambio)+'</div>'; }).join(''):'<div style="color:#aaa;font-size:13px">Sin cambios registrados</div>')+'</div>';
   var desdeAnt=(document.getElementById('lpDesde')||{}).value, hastaAnt=(document.getElementById('lpHasta')||{}).value, filtroAnt=(document.getElementById('lpFiltro')||{}).value;
+  var cliFiltrosAnt=document.getElementById('lpCliBuscar')?['lpCliBuscar','lpCliLista','lpCliVend','lpCliOrigen'].map(function(k){ return document.getElementById(k).value; }):null;
   cont.innerHTML=h;
   var hoy=new Date(), iso=function(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
   document.getElementById('lpDesde').value=desdeAnt||iso(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
   document.getElementById('lpHasta').value=hastaAnt||iso(hoy);
   if(filtroAnt) document.getElementById('lpFiltro').value=filtroAnt;
+  if(cliFiltrosAnt){ ['lpCliBuscar','lpCliLista','lpCliVend','lpCliOrigen'].forEach(function(k,i){ var e=document.getElementById(k); if(e && cliFiltrosAnt[i]!==undefined) e.value=cliFiltrosAnt[i]; }); }
+  renderClientesPorLista();
   cargarReporteFueraLista();
 }
 function nombreClienteLP(id){
@@ -4362,7 +4517,13 @@ function guardarConfigListas(){
 }
 function guardarExcepcionLista(){
   if(!puedeAprobarListas()) return;
-  var id=document.getElementById('lpExCli').value.trim();
+  var id=(document.getElementById('lpExCliId').value||'').trim();
+  if(!id){
+    // Si escribio un codigo exacto, se acepta; si no, debe elegir de la lista
+    var escrito=document.getElementById('lpExCli').value.trim();
+    if(escrito && nombreClienteLP(escrito)) id=escrito;
+  }
+  if(!id){ toast('Busca y elige el cliente de la lista'); return; }
   var lp=parseInt(document.getElementById('lpExLista').value)||1;
   var motivo=document.getElementById('lpExMotivo').value.trim();
   if(!id || !nombreClienteLP(id)){ toast('Codigo de cliente no encontrado'); return; }
@@ -19410,6 +19571,8 @@ function limpiarCobroCli(){
     ponerAvisoEnvioPendiente('');
     botonCobro(textoBotonCobroNormal(), false);
   }
+  var rM2l=document.getElementById('cobroModoRet2'); if(rM2l) rM2l.checked=true;
+  var sVl=document.getElementById('cobroVendSel'); if(sVl){ sVl.value=''; sVl.removeAttribute('data-cli'); }
   cobroClienteSeleccionado=null;
   cobroDocsSeleccionados=[];
   document.getElementById('cobroCliSel').classList.add('hidden');
@@ -19673,6 +19836,8 @@ function editarPagoRechazado(pagoId){
   var ivaRetAbonado=ivaRetenidoDePago(pago);
   var retAbonada=ivaRetAbonado>0.01;
   document.getElementById('cobroRetencionIVA').checked=retAbonada;
+  var rM1=document.getElementById('cobroModoRet1'), rM2=document.getElementById('cobroModoRet2');
+  if(rM1 && rM2){ if(pago.modoDescRetencion===1) rM1.checked=true; else rM2.checked=true; }
   cobroDepositos=(pago.depositos||[]).map(function(d){ var c={}; for(var k in d) c[k]=d[k]; if(!c.fecha) c.fecha=pago.fecha; if(c.formaPago==='transferencia' && c.tasa) c._tasaEditadaManual=true; return c; });
   if(cobroDepositos.length===0) cobroDepositos=[{formaPago:'transferencia', banco:'Venezuela', referencia:'', monto:'', tasa:'', fecha:pago.fecha}];
   renderDepositosCobro();
@@ -21056,6 +21221,69 @@ function calcularMontoUSDDeposito(d){
   return m;
 }
 
+// ── Modo 1 / Modo 2 al registrar (solo 01/20) ──
+// Modo 2 (el de siempre): dinero = (total - retencion) x (1 - desc)
+// Modo 1: dinero = total x (1 - desc) - retencion
+// Calculo del abono en Modo 1: lo acreditado A cumple dinero = A x f - retencion
+// (hasta saldar); si paga de mas, el excedente queda a favor sin descuento.
+function calcularAbonoCobroModo1(montoUSD, descPct, sumaDocs, ivaRet){
+  var f=1-Math.min(descPct||0,99.99)/100;
+  var r2=function(x){ return Math.round(x*100)/100; };
+  var necesario=Math.max(0, sumaDocs*f-ivaRet);
+  if(montoUSD<=necesario+0.005){
+    var ab=(montoUSD+ivaRet)/f;
+    return {montoAbonado:r2(ab), descuentoMonto:r2(Math.max(0,ab-ivaRet-montoUSD)), aFavor:0};
+  }
+  var aFavor=r2(montoUSD-necesario);
+  return {montoAbonado:r2(sumaDocs+aFavor), descuentoMonto:r2(sumaDocs-ivaRet-necesario), aFavor:aFavor};
+}
+// Modo elegido en el formulario: 1 o 2 (2 si no aplica la eleccion)
+function modoRetencionElegidoCobro(){
+  var w=document.getElementById('cobroModoRetWrap');
+  if(!w || w.classList.contains('hidden')) return 2;
+  var r1=document.getElementById('cobroModoRet1');
+  return (r1 && r1.checked)?1:2;
+}
+function actualizarSelectorModoRet(hayRetencion, descPct, sumaDocs, ivaRet){
+  var w=document.getElementById('cobroModoRetWrap');
+  if(!w) return;
+  var aplica=puedeAprobarPagosCobranza() && hayRetencion && descPct>0 && ivaRet>0.009 && sumaDocs>0;
+  if(!aplica){ w.classList.add('hidden'); var r2=document.getElementById('cobroModoRet2'); if(r2) r2.checked=true; return; }
+  w.classList.remove('hidden');
+  var f=1-Math.min(descPct,99.99)/100;
+  var m2=Math.round(Math.max(0,sumaDocs-ivaRet)*f*100)/100, m1=Math.round(Math.max(0,sumaDocs*f-ivaRet)*100)/100;
+  document.getElementById('cobroModoRet2Monto').textContent='(para saldar: $'+formatearNumeroConMiles(m2,2)+')';
+  document.getElementById('cobroModoRet1Monto').textContent='(para saldar: $'+formatearNumeroConMiles(m1,2)+')';
+}
+// ── A nombre de que vendedor queda el cobro ──
+function nombreVendedorCodigo(cod){
+  for(var i=0;i<VENDEDORES.length;i++){ if(VENDEDORES[i].id===cod) return VENDEDORES[i].nombre; }
+  return '';
+}
+function vendedorClienteCobro(){
+  for(var i=0;i<cobroDocsSeleccionados.length;i++){
+    var d=CUENTAS_COBRAR.find(function(x){ return x.numero===cobroDocsSeleccionados[i]; });
+    if(d && d.vendedor) return d.vendedor;
+  }
+  var d2=CUENTAS_COBRAR.find(function(x){ return x.clienteId===cobroClienteSeleccionado && x.vendedor; });
+  if(d2) return d2.vendedor;
+  var c=CLIENTES.find(function(x){ return x.id===cobroClienteSeleccionado; });
+  return c?(c.vendedor||''):'';
+}
+function actualizarSelectorVendedorCobro(){
+  var w=document.getElementById('cobroVendWrap'), sel=document.getElementById('cobroVendSel');
+  if(!w || !sel || !VEND) return;
+  var vCli=vendedorClienteCobro();
+  if(pagoEditandoId || !vCli || vCli===VEND.codigo || cobroDocsSeleccionados.length===0){ w.classList.add('hidden'); sel.innerHTML=''; return; }
+  var previo=sel.getAttribute('data-cli')===cobroClienteSeleccionado+'|'+vCli?sel.value:'';
+  sel.setAttribute('data-cli', cobroClienteSeleccionado+'|'+vCli);
+  sel.innerHTML='<option value="">Selecciona...</option>'+
+    '<option value="'+vCli+'">VEND '+vCli+' '+escUbic(nombreVendedorCodigo(vCli))+' (vendedor del cliente)</option>'+
+    '<option value="'+VEND.codigo+'">VEND '+VEND.codigo+' '+escUbic(VEND.nombre||'')+' (quien registra)</option>';
+  sel.value=previo;
+  w.classList.remove('hidden');
+}
+
 function calcularValidacionCobro(){
   var el=document.getElementById('cobroValidacion');
   if(!el) return;
@@ -21100,7 +21328,10 @@ function calcularValidacionCobro(){
   // documentos. Ej: $900 pagados con 10% de descuento abonan $1,000 a los
   // documentos (igual que en un pago completo: $900 / (1-10%) = $1,000).
   // Si paga de mas, el descuento solo cubre hasta saldar los documentos (ver calcularAbonoCobro).
-  var calcAb=calcularAbonoCobro(montoUSD, descPct, sumaDocs, ivaRetenidoEsperado);
+  actualizarSelectorVendedorCobro();
+  actualizarSelectorModoRet(hayRetencion, descPct, sumaDocs, ivaRetenidoEsperado);
+  var modoRet=modoRetencionElegidoCobro();
+  var calcAb=(modoRet===1)?calcularAbonoCobroModo1(montoUSD, descPct, sumaDocs, ivaRetenidoEsperado):calcularAbonoCobro(montoUSD, descPct, sumaDocs, ivaRetenidoEsperado);
   var montoAbonado=calcAb.montoAbonado;
   var quedaPendiente=Math.round((sumaDocs-montoAbonado)*100)/100;
   var abonoVisible=(cobroDocsSeleccionados.length>0 && calcAb.aFavor>0.009)?sumaDocs:montoAbonado;
@@ -21116,7 +21347,7 @@ function calcularValidacionCobro(){
     '</div>';
   }
   html+='<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#666;padding-bottom:10px;border-bottom:1px solid var(--borde)">'+
-      '<span>Se abona a los documentos'+(descPct>0?' (con descuento)':'')+'</span>'+
+      '<span>Se abona a los documentos'+(descPct>0?' (con descuento'+((hayRetencion&&ivaRetenidoEsperado>0&&puedeAprobarPagosCobranza())?', Modo '+modoRet:'')+')':'')+'</span>'+
       '<strong style="font-size:18px">$'+formatearNumeroConMiles(abonoVisible,2)+'</strong>'+
     '</div>';
   if(cobroDocsSeleccionados.length===0){
@@ -21298,7 +21529,8 @@ function guardarPagoCobroInterno(){
   // el total de los documentos seleccionados, para que un abono PARCIAL
   // con descuento abone solo lo que le corresponde (ver calcularValidacionCobro).
   // Si paga de mas, el descuento solo cubre hasta saldar los documentos (ver calcularAbonoCobro).
-  var calcAbGuardar=calcularAbonoCobro(montoUSDTotal, descPct, sumaDocs, ivaRetenidoDelPago);
+  var modoRetGuardar=(retencionMarcada && descPct>0 && ivaRetenidoDelPago>0.009 && puedeAprobarPagosCobranza())?modoRetencionElegidoCobro():0;
+  var calcAbGuardar=(modoRetGuardar===1)?calcularAbonoCobroModo1(montoUSDTotal, descPct, sumaDocs, ivaRetenidoDelPago):calcularAbonoCobro(montoUSDTotal, descPct, sumaDocs, ivaRetenidoDelPago);
   var montoAbonado=calcAbGuardar.montoAbonado;
   // montoEsperado se deriva de montoAbonado (no al reves) para que
   // "diferencia = montoEsperado - montoUSD" (usada en todo el resto del
@@ -21310,6 +21542,18 @@ function guardarPagoCobroInterno(){
 
   var esEdicion=!!pagoEditandoId;
   var pagoOriginal=esEdicion?PAGOS_COBRANZA.find(function(x){return x.id===pagoEditandoId;}):null;
+  // A nombre de quien queda el cobro: si el cliente es de otro vendedor, se
+  // pregunta (el vendedor del cliente puede perder la comision si no)
+  var vendCobro=VEND.codigo, vendCobroNombre=VEND.nombre;
+  if(!esEdicion){
+    var wVend=document.getElementById('cobroVendWrap');
+    if(wVend && !wVend.classList.contains('hidden')){
+      var vSel=document.getElementById('cobroVendSel').value;
+      if(!vSel){ alert('Este cliente es del VEND '+vendedorClienteCobro()+'. Elige a nombre de que vendedor queda el cobro (debajo del resumen del pago).'); return; }
+      vendCobro=vSel;
+      vendCobroNombre=(vSel===VEND.codigo)?VEND.nombre:(nombreVendedorCodigo(vSel)||('VEND '+vSel));
+    }
+  }
   var pagoId=esEdicion?pagoEditandoId:('PAGO-'+Date.now());
   var ahoraReg=new Date();
   var fechaRegistroISO=ahoraReg.getFullYear()+'-'+String(ahoraReg.getMonth()+1).padStart(2,'0')+'-'+String(ahoraReg.getDate()).padStart(2,'0');
@@ -21331,11 +21575,16 @@ function guardarPagoCobroInterno(){
     descuentoMonto:calcAbGuardar.descuentoMonto,
     retencionIVA:retencionMarcada,
     ivaRetenidoMonto:ivaRetenidoDelPago,
-    vendedor:(esEdicion && pagoOriginal)?pagoOriginal.vendedor:VEND.codigo,
-    vendedorNombre:(esEdicion && pagoOriginal)?pagoOriginal.vendedorNombre:VEND.nombre,
+    vendedor:(esEdicion && pagoOriginal)?pagoOriginal.vendedor:vendCobro,
+    vendedorNombre:(esEdicion && pagoOriginal)?pagoOriginal.vendedorNombre:vendCobroNombre,
+    registradoPor:(esEdicion && pagoOriginal && pagoOriginal.registradoPor)?pagoOriginal.registradoPor:{codigo:VEND.codigo, nombre:VEND.nombre},
     estado:'pendiente',
     fechaReporte:new Date().toLocaleString('es-VE')
   };
+  if(modoRetGuardar){
+    pago.modoDescRetencion=modoRetGuardar;
+    pago.modoElegidoPor={codigo:VEND.codigo, nombre:VEND.nombre, fecha:new Date().toLocaleString('es-VE')};
+  }
   if(pago.descuentoManual && descPct>0 && VEND) pago.descuentoManualPor=VEND.codigo;
   if(cobroDescEsDivisas() && descPct>0){
     if(COBRO_TASA_DIA_FECHA===fecha && String(COBRO_TASA_DIA_VAL||'').trim()!=='' && puedeEditarTasasBCV()){
@@ -21766,7 +22015,9 @@ function abrirDetallePagoCobro(pagoId, ev){
   var abonado=abonoADocsPago(p);
   html+=fila('Total depositado', $(p.montoUSD));
   if(p.descuentoPct) html+=fila('Descuento', p.descuentoPct+'%'+(p.descuentoManual?(monedaPago(p)==='divisas'?' (manual, pago en divisas)':' (manual, autorizado por VEND '+(p.descuentoManualPor||'')+')'):''));
-  if(p.modoDescRetencion===1) html+=fila('Cuadre con retencion', 'Modo 1 (descuento sobre el total de la factura)');
+  if(p.modoDescRetencion===1) html+=fila('Cuadre con retencion', 'Modo 1 (descuento sobre el total de la factura)'+(p.modoElegidoPor?' · elegido al registrar por '+p.modoElegidoPor.nombre:''));
+  else if(p.modoDescRetencion===2 && p.modoElegidoPor) html+=fila('Cuadre con retencion', 'Modo 2 (descuento sobre lo pagado en dinero) · elegido al registrar por '+p.modoElegidoPor.nombre);
+  if(p.registradoPor && p.registradoPor.codigo!==p.vendedor) html+=fila('Registrado por', 'VEND '+p.registradoPor.codigo+' '+(p.registradoPor.nombre||'')+' (a nombre de VEND '+p.vendedor+')');
   var tbE=tasaBinancePago(p);
   if(tbE){
     html+=fila('Tasa Binance usada', 'Bs '+formatearNumeroConMiles(tbE.valor,2)+' ('+tbDescOrigen(tbE)+')');
@@ -21950,6 +22201,10 @@ function abrirConfirmarPago(pagoId){
         'La diferencia pendiente de <strong>$'+formatearNumeroConMiles(m1.dif,2)+'</strong> viene de ese cuadre.'+
         '<button class="btn" style="margin-top:8px;width:100%;background:var(--ambar);color:#fff;font-weight:600" onclick="confirmarPagoComoModo1()">Aceptar como Modo 1 (queda saldado)</button>';
       avisoM1.classList.remove('hidden');
+    } else if(pago.modoElegidoPor && pago.retencionIVA){
+      avisoM1.innerHTML='<div style="font-weight:700">Cuadre con retencion: Modo '+(pago.modoDescRetencion===1?'1 (descuento sobre el total de la factura)':'2 (descuento sobre lo pagado en dinero)')+'</div>'+
+        '<div>Elegido al registrar por '+escUbic(pago.modoElegidoPor.nombre||'')+'. El saldo pendiente ya esta calculado con ese modo.</div>';
+      avisoM1.classList.remove('hidden');
     } else { avisoM1.innerHTML=''; avisoM1.classList.add('hidden'); }
   }
   document.getElementById('confirmarPagoSaldoPendiente').value=diferencia.toFixed(2);
@@ -21967,7 +22222,7 @@ function abrirConfirmarPago(pagoId){
 // La app solo calcula el Modo 2. Si el cliente deposito justo lo del Modo 1, al
 // confirmar (solo 01/20) se avisa y se puede aceptar de un toque.
 function detectarCuadreModo1(p){
-  if(!p || !p.retencionIVA || !(p.descuentoPct>0) || p.modoDescRetencion===1) return null;
+  if(!p || !p.retencionIVA || !(p.descuentoPct>0) || p.modoDescRetencion===1 || p.modoElegidoPor) return null;
   var S=p.sumaDocsOriginal, ret=ivaRetenidoDePago(p);
   if(!(S>0) || !(ret>0.009)) return null;
   var f=1-Math.min(p.descuentoPct,99.99)/100, m=p.montoUSD||0;
@@ -23277,7 +23532,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-11-29-2245';
+var APP_VERSION='2026-12-01-2300';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
