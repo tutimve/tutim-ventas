@@ -929,6 +929,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-iva" onclick="adminTab('iva')">IVA</button>
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-despacho" onclick="adminTab('despacho')">Despacho</button>
       <button class="btn btn-s btn-sm admin-tab-btn" id="atab-listas" onclick="adminTab('listas')">Listas de precio</button>
+      <button class="btn btn-s btn-sm admin-tab-btn" id="atab-retenciones" onclick="adminTab('retenciones')">Retenciones IVA</button>
     </div>
 
     <!-- TAB INVENTARIO -->
@@ -1214,6 +1215,11 @@ input[type=file]:hover{border-color:var(--azul-m)}
             <div class="cx-inl"><div class="dsp-f" style="width:90px"><label>Prefijo</label><input type="text" id="cxcSeriePrefijo" maxlength="4"></div><div class="dsp-f" style="flex:1;min-width:120px"><label>Desde la factura Nº</label><input type="number" id="cxcSerieDesde" min="1"></div><button class="dsp-btn pri" onclick="guardarCxCSerie()">Guardar</button></div>
             <div id="cxcSerieEjemplo" class="dsp-meta" style="margin-top:6px"></div>
           </div>
+          <div class="cx-box">
+            <div class="cx-bt">Cruce de nota y factura</div>
+            <div class="dsp-note">Desde esta fecha de emision, si un cliente tiene nota y factura el mismo dia, se cargan las DOS como documentos separados, sin importar el monto. Antes de esa fecha se cruzan como siempre. Deja vacio para cruzar en todas las fechas.</div>
+            <div class="cx-inl"><div class="dsp-f" style="flex:1;min-width:150px"><label>No cruzar desde (emision)</label><input type="date" id="cxcSinCruceDesde"></div><button class="dsp-btn pri" onclick="guardarCxCSinCruce()">Guardar</button></div>
+          </div>
         </div>
       </details>
 
@@ -1465,6 +1471,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
     <!-- TAB IVA -->
     <!-- TAB DESPACHO -->
     <div id="adminTab-listas" style="display:none"><div id="lpAdminContenido"></div></div>
+    <div id="adminTab-retenciones" class="dsp-scope" style="display:none"></div>
     <div id="adminTab-despacho" class="dsp-scope" style="display:none">
       <div class="dsp-card">
         <div class="dsp-head">
@@ -4297,7 +4304,7 @@ function htmlClientesPorListaCard(){
       '<div class="field" style="margin:0"><label>Origen</label><select id="lpCliOrigen" onchange="renderClientesPorLista()"><option value="">Todos</option><option value="tipo">Por tipo</option><option value="excepcion">Excepciones</option><option value="defecto">Tipo sin lista</option><option value="nuevo">Clientes nuevos</option></select></div>'+
       '<button class="btn btn-s btn-sm" onclick="imprimirClientesPorLista()">🖨 Imprimir</button>'+
       '<button class="btn btn-s btn-sm" onclick="excelClientesPorLista()">Excel</button>'+
-    '</div><div id="lpCliTabla"></div></div>';
+    '</div><div id="lpSelBarra"></div><div id="lpCliTabla"></div></div>';
 }
 function clientesPorListaFiltrados(){
   var q=normTxtLP((document.getElementById('lpCliBuscar')||{}).value||'').trim();
@@ -4328,16 +4335,22 @@ function renderClientesPorLista(){
     return '<span onclick="filtrarPorListaLP('+n+')" style="cursor:pointer;padding:6px 10px;border-radius:14px;font-size:12px;font-weight:600;'+(act?'background:var(--azul);color:#fff':'background:var(--azul-c);color:var(--azul)')+'">Precio '+n+': '+conteo[n]+' cliente(s)</span>';
   }).join('');
   var lista=clientesPorListaFiltrados();
-  if(!lista.length){ tab.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:10px">Sin clientes con ese filtro</div>'; return; }
+  if(!lista.length){ tab.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:10px">Sin clientes con ese filtro</div>'; actualizarBarraSelLP(); return; }
   var max=300, vis=lista.slice(0,max);
+  var editLP=puedeAprobarListas();
   var th=function(t){ return '<th style="text-align:left;padding:5px 6px;background:#f3f4f8;border-bottom:1px solid #ddd;white-space:nowrap">'+t+'</th>'; };
   var td=function(t,extra){ return '<td style="padding:5px 6px;border-bottom:1px solid #eee;'+(extra||'')+'">'+t+'</td>'; };
   tab.innerHTML='<div style="font-size:12px;color:#666;margin-bottom:6px">'+lista.length+' cliente(s)'+(lista.length>max?' · se muestran los primeros '+max+' (Imprimir y Excel llevan todos)':'')+'</div>'+
-    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'+th('Codigo')+th('Cliente')+th('RIF')+th('Vend.')+th('Tipo')+th('Lista')+th('Origen')+'</tr></thead><tbody>'+
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr>'+(editLP?th(''):'')+th('Codigo')+th('Cliente')+th('RIF')+th('Vend.')+th('Tipo')+th('Lista')+th('Origen')+'</tr></thead><tbody>'+
     vis.map(function(c){
-      return '<tr>'+td(escUbic(c.id))+td(escUbic(c.nombre))+td(escUbic(c.rif),'white-space:nowrap')+td(escUbic(c.vendedor))+td(escUbic(c.tipo||'-'))+
-        td('<strong>Precio '+c.lp+'</strong>','white-space:nowrap')+td(escUbic(ORIGEN_LISTA_TXT[c.origen]||c.origen)+(c.origen==='excepcion'?'<div style="font-size:10px;color:#888">'+escUbic(c.detalle.replace(/^Excepcion: /,''))+'</div>':''))+'</tr>';
+      var idA=escUbic(c.id);
+      return '<tr'+(LP_SEL[c.id]?' style="background:#eef3ff"':'')+'>'+
+        (editLP?td('<input type="checkbox" '+(LP_SEL[c.id]?'checked':'')+' onchange="lpToggleSel(&quot;'+idA+'&quot;, this.checked);this.closest(\'tr\').style.background=this.checked?\'#eef3ff\':\'\'" style="width:16px;height:16px">'):'')+
+        td(idA)+td(escUbic(c.nombre))+td(escUbic(c.rif),'white-space:nowrap')+td(escUbic(c.vendedor))+td(escUbic(c.tipo||'-'))+
+        (editLP?td('<a href="javascript:void(0)" onclick="abrirCambioListaLP(&quot;'+idA+'&quot;)" title="Cambiar lista" style="font-weight:700;color:var(--azul);text-decoration:none;border-bottom:1px dashed var(--azul)">Precio '+c.lp+' ✎</a>','white-space:nowrap')
+          :td('<strong>Precio '+c.lp+'</strong>','white-space:nowrap'))+td(escUbic(ORIGEN_LISTA_TXT[c.origen]||c.origen)+(c.origen==='excepcion'?'<div style="font-size:10px;color:#888">'+escUbic(c.detalle.replace(/^Excepcion: /,''))+'</div>':''))+'</tr>';
     }).join('')+'</tbody></table></div>';
+  actualizarBarraSelLP();
 }
 function filasClientesPorLista(){
   return [['Codigo','Cliente','RIF','Vendedor','Tipo Profit','Lista asignada','Origen']].concat(
@@ -4397,6 +4410,299 @@ function elegirClienteExcepcionLP(id){
   document.getElementById('lpExCli').value=nom+' ('+id+')';
   var box=document.getElementById('lpExSugerencias'); box.innerHTML=''; box.style.display='none';
   document.getElementById('lpExPreview').textContent='Cod '+id+' · tipo '+(tp.tipo||'-')+' · hoy le toca Precio '+a.lp+' ('+(ORIGEN_LISTA_TXT[a.origen]||a.origen)+')';
+}
+
+// ── Cambiar la lista desde "Clientes por lista" (01/20) ──
+// Cambiar la lista de un cliente = fijarle una excepcion. Si la lista elegida
+// es la misma que le da su tipo de Profit, no hace falta excepcion: se quita.
+var LP_SEL={};   // ids seleccionados
+function listaSinExcepcion(cliId){
+  var tp=tipoProfitCliente(cliId);
+  if(!tp.existe) return parseInt(LISTAS_CFG.nuevos)||1;
+  return parseInt((LISTAS_CFG.tipos||{})[tp.tipo])||parseInt(LISTAS_CFG.defecto)||1;
+}
+function lpToggleSel(id, chk){ if(chk) LP_SEL[id]=true; else delete LP_SEL[id]; actualizarBarraSelLP(); }
+function lpSelTodosFiltrados(){ clientesPorListaFiltrados().forEach(function(c){ LP_SEL[c.id]=true; }); renderClientesPorLista(); }
+function lpLimpiarSel(){ LP_SEL={}; renderClientesPorLista(); }
+function actualizarBarraSelLP(){
+  var b=document.getElementById('lpSelBarra'); if(!b) return;
+  var n=Object.keys(LP_SEL).length;
+  if(!puedeAprobarListas()){ b.innerHTML=''; return; }
+  b.innerHTML='<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:var(--azul-c);border-radius:8px;padding:6px 8px;margin-bottom:6px;font-size:12px">'+
+    '<strong>'+n+' seleccionado(s)</strong>'+
+    '<button class="btn btn-p btn-sm" '+(n?'':'disabled')+' onclick="abrirCambioListaLP()">Cambiar lista</button>'+
+    '<button class="btn btn-s btn-sm" onclick="lpSelTodosFiltrados()">Seleccionar los '+clientesPorListaFiltrados().length+' filtrados</button>'+
+    (n?'<button class="btn btn-s btn-sm" onclick="lpLimpiarSel()">Quitar seleccion</button>':'')+
+    '<span style="color:#666">o toca la lista de un cliente para cambiar solo ese</span></div>';
+}
+function abrirCambioListaLP(id){
+  if(!puedeAprobarListas()){ toast('Solo 01 y 20 pueden cambiar la lista'); return; }
+  var ids=id?[id]:Object.keys(LP_SEL);
+  if(!ids.length) return;
+  window._lpCambioIds=ids;
+  var m=document.getElementById('mCambioListaLP');
+  if(!m){
+    m=document.createElement('div'); m.className='modal-bg'; m.id='mCambioListaLP'; m.style.zIndex='260';
+    m.innerHTML='<div class="modal" style="max-width:480px"><h3 style="color:var(--azul);margin-bottom:6px">Cambiar lista de precio</h3>'+
+      '<div id="lpCambioQuien" style="font-size:12px;color:#666;margin-bottom:10px;max-height:120px;overflow-y:auto"></div>'+
+      '<div class="field"><label>Nueva lista</label><select id="lpCambioLista"><option value="1">Precio 1</option><option value="2">Precio 2</option><option value="3">Precio 3</option><option value="4">Precio 4</option><option value="5">Precio 5</option><option value="tipo">Quitar excepcion (volver a la lista de su tipo)</option></select></div>'+
+      '<div class="field"><label>Motivo</label><input type="text" id="lpCambioMotivo" placeholder="Obligatorio si se fija una lista"></div>'+
+      '<div style="display:flex;gap:8px"><button class="btn btn-p" onclick="guardarCambioListaLP()">Guardar</button><button class="btn btn-s" onclick="cerrarModal(\'mCambioListaLP\')">Cancelar</button></div></div>';
+    m.addEventListener('click', function(ev){ if(ev.target===m) cerrarModal('mCambioListaLP'); });
+    document.body.appendChild(m);
+  }
+  var det=ids.slice(0,8).map(function(x){ var a=listaAsignadaCliente(x, true); return escUbic(x)+' '+escUbic(nombreClienteLP(x))+' · hoy Precio '+a.lp; }).join('<br>');
+  document.getElementById('lpCambioQuien').innerHTML=(ids.length===1?'Cliente:<br>':ids.length+' clientes:<br>')+det+(ids.length>8?'<br>… y '+(ids.length-8)+' mas':'');
+  var a0=listaAsignadaCliente(ids[0], true);
+  document.getElementById('lpCambioLista').value=String(a0.lp);
+  document.getElementById('lpCambioMotivo').value='';
+  m.classList.add('open');
+}
+function guardarCambioListaLP(){
+  var ids=window._lpCambioIds||[];
+  if(!ids.length || !puedeAprobarListas()) return;
+  var val=document.getElementById('lpCambioLista').value;
+  var motivo=document.getElementById('lpCambioMotivo').value.trim();
+  if(val!=='tipo' && !motivo){ toast('Indica el motivo'); return; }
+  var por=VEND.nombre+' (VEND '+VEND.codigo+')', fecha=new Date().toLocaleString('es-VE');
+  var lp=val==='tipo'?null:parseInt(val);
+  var desc=(lp?('Precio '+lp):'lista de su tipo')+' para '+ids.length+' cliente(s): '+ids.slice(0,15).join(', ')+(ids.length>15?'…':'')+(motivo?' · '+motivo:'');
+  guardarListasCfg(function(c){
+    c.excepciones=c.excepciones||{};
+    var cfgAntes=LISTAS_CFG; LISTAS_CFG=c;   // listaSinExcepcion usa la configuracion fresca
+    try{
+      ids.forEach(function(id){
+        if(!lp || listaSinExcepcion(id)===lp) delete c.excepciones[id];
+        else c.excepciones[id]={lp:lp, motivo:motivo, por:por, fecha:fecha};
+      });
+    } finally { LISTAS_CFG=cfgAntes; }
+  }, 'Cambio de lista: '+desc).then(function(){
+    cerrarModal('mCambioListaLP');
+    LP_SEL={};
+    LP_CLIENTES=construirClientesPorLista();
+    renderListasPrecioAdmin();
+    toast('Lista actualizada para '+ids.length+' cliente(s)');
+  }).catch(function(e){ console.log(e); alert('No se pudo guardar (sin conexion). Intenta de nuevo.'); });
+}
+
+// ═══ Admin > Retenciones de IVA (00, 01 y 20) ═══
+// Clientes con pagos en los que se marco retencion del 75% del IVA, y si
+// cada pago tiene cargado el comprobante de retencion. Desde aqui se puede
+// subir el comprobante que falte (se guarda en el pago, sin tocar saldos).
+var RET_PAGOS=[];          // pagos con retencion (todos los vendedores)
+var RET_GRUPOS=[];         // agrupados por cliente, ya filtrados
+function puedeVerRetenciones(){ return esAdminCompleto(); }
+
+function pagoTieneComprobanteRet(p){ return !!(p.retencionComprobantesUrls && p.retencionComprobantesUrls.length); }
+// Completo = tiene el archivo cargado, o 01/20 lo marcaron como recibido
+function pagoRetencionCompleta(p){ return pagoTieneComprobanteRet(p) || !!p.retencionRecibida; }
+function puedeMarcarRetencionRecibida(){ return VEND && (VEND.codigo==='01'||VEND.codigo==='20'); }
+
+function htmlTabRetenciones(){
+  var hoy=new Date(), iso=function(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+  return '<div class="dsp-card">'+
+    '<div class="dsp-head"><div>'+
+      '<div class="dsp-title">Retenciones de IVA (75%)</div>'+
+      '<div class="dsp-sub">Clientes con pagos en los que se marco retencion de IVA, y si cada pago tiene su <strong>comprobante</strong> cargado o <strong>recibido</strong>.</div>'+
+    '</div><div class="dsp-btnrow">'+
+      '<button class="dsp-btn" onclick="cargarRetenciones()">↻ Actualizar</button>'+
+      '<button class="dsp-btn" onclick="excelRetenciones()">Excel</button>'+
+    '</div></div>'+
+    '<div class="dsp-sec">Periodo</div>'+
+    '<div class="dsp-chips"><span class="dsp-chiplbl">Atajos:</span>'+
+      '<button class="dsp-chip" onclick="retRango(\'mes\')">Este mes</button>'+
+      '<button class="dsp-chip" onclick="retRango(\'3m\')">Ultimos 3 meses</button>'+
+      '<button class="dsp-chip" onclick="retRango(\'todo\')">Todo</button></div>'+
+    '<div class="dsp-grid dsp-dates">'+
+      '<div class="dsp-f"><label>Desde (fecha del pago)</label><input type="date" id="retDesde" value="'+iso(new Date(hoy.getFullYear(), hoy.getMonth()-2, 1))+'" onchange="renderRetenciones()"></div>'+
+      '<div class="dsp-f"><label>Hasta</label><input type="date" id="retHasta" value="'+iso(hoy)+'" onchange="renderRetenciones()"></div>'+
+    '</div>'+
+    '<div class="dsp-sec">Filtros</div>'+
+    '<div class="dsp-grid">'+
+      '<div class="dsp-f"><label>Comprobante</label><select id="retEstado" onchange="renderRetenciones()"><option value="falta">Falta comprobante</option><option value="todos">Todos</option><option value="tiene">Cargado o recibido</option></select></div>'+
+      '<div class="dsp-f"><label>Vendedor</label><select id="retVend" onchange="renderRetenciones()"><option value="">Todos</option></select></div>'+
+      '<div class="dsp-f dsp-span2"><label>Buscar cliente</label><input type="text" id="retBuscar" placeholder="Nombre, codigo o RIF..." oninput="renderRetenciones()"></div>'+
+    '</div>'+
+    '<div class="dsp-sec">Resumen</div>'+
+    '<div class="dsp-stats">'+
+      '<div class="dsp-stat"><div class="n" id="retMClientes">0</div><div class="l">Clientes</div></div>'+
+      '<div class="dsp-stat"><div class="n" id="retMPagos">0</div><div class="l">Pagos con retencion</div></div>'+
+      '<div class="dsp-stat"><div class="n" id="retMCon">0</div><div class="l">Cargado o recibido</div></div>'+
+      '<div class="dsp-stat warn"><div class="n" id="retMSin">0</div><div class="l" id="retMontoSin">Sin comprobante</div></div>'+
+    '</div>'+
+    '<div id="retLista"></div>'+
+  '</div>';
+}
+function retRango(r){
+  var hoy=new Date(), iso=function(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
+  var d=document.getElementById('retDesde'), h=document.getElementById('retHasta');
+  if(r==='mes'){ d.value=iso(new Date(hoy.getFullYear(), hoy.getMonth(), 1)); h.value=iso(hoy); }
+  else if(r==='3m'){ d.value=iso(new Date(hoy.getFullYear(), hoy.getMonth()-2, 1)); h.value=iso(hoy); }
+  else { d.value=''; h.value=''; }
+  renderRetenciones();
+}
+function retencionesFiltradas(){
+  var desde=document.getElementById('retDesde').value, hasta=document.getElementById('retHasta').value;
+  var est=document.getElementById('retEstado').value, v=document.getElementById('retVend').value;
+  var q=normTxtLP(document.getElementById('retBuscar').value).trim();
+  return RET_PAGOS.filter(function(p){
+    var f=p.fecha||'';
+    if(desde && f<desde) return false;
+    if(hasta && f>hasta) return false;
+    if(v && (p.vendedor||'')!==v) return false;
+    if(q){
+      var cli=CLIENTES.find(function(c){ return c.id===p.clienteId; })||{};
+      if(normTxtLP((p.clienteNombre||'')+' '+p.clienteId+' '+(cli.rif||'')).indexOf(q)<0) return false;
+    }
+    if(est==='falta' && pagoRetencionCompleta(p)) return false;
+    if(est==='tiene' && !pagoRetencionCompleta(p)) return false;
+    return true;
+  });
+}
+function renderRetenciones(){
+  var el=document.getElementById('retLista'); if(!el) return;
+  var lista=retencionesFiltradas();
+  var g={};
+  lista.forEach(function(p){
+    if(!g[p.clienteId]){
+      var cli=CLIENTES.find(function(c){ return c.id===p.clienteId; })||{};
+      g[p.clienteId]={id:p.clienteId, nombre:p.clienteNombre||cli.nombre||p.clienteId, rif:cli.rif||'', pagos:[], sin:0, montoSin:0, ret:0, vends:{}};
+    }
+    var x=g[p.clienteId];
+    x.pagos.push(p); x.vends[p.vendedor||'']=true; x.ret+=ivaRetenidoDePago(p)||0;
+    if(!pagoRetencionCompleta(p)){ x.sin++; x.montoSin+=ivaRetenidoDePago(p)||0; }
+  });
+  RET_GRUPOS=Object.keys(g).map(function(k){ return g[k]; }).sort(function(a,b){ return (b.sin-a.sin) || String(a.nombre).localeCompare(String(b.nombre)); });
+  var nCon=lista.filter(pagoRetencionCompleta).length;
+  var montoSin=RET_GRUPOS.reduce(function(s,x){ return s+x.montoSin; },0);
+  document.getElementById('retMClientes').textContent=RET_GRUPOS.length;
+  document.getElementById('retMPagos').textContent=lista.length;
+  document.getElementById('retMCon').textContent=nCon;
+  document.getElementById('retMSin').textContent=lista.length-nCon;
+  document.getElementById('retMontoSin').textContent='Sin comprobante'+((lista.length-nCon)?' · IVA $'+formatearNumeroConMiles(montoSin,2):'');
+  if(!RET_GRUPOS.length){ el.innerHTML='<div class="dsp-empty">Sin pagos con retencion con este filtro</div>'; return; }
+  el.innerHTML=RET_GRUPOS.map(function(x){
+    var completo=(x.sin===0);
+    return '<div class="dsp-estado"><div>'+
+        '<div class="nm">'+escUbic(x.nombre)+'</div>'+
+        '<div class="mt">Cod '+escUbic(x.id)+(x.rif?' · '+escUbic(x.rif):'')+' · '+x.pagos.length+' pago(s) · IVA retenido $'+formatearNumeroConMiles(x.ret,2)+' · '+Object.keys(x.vends).map(function(v){ return 'VEND '+escUbic(v); }).join(', ')+'</div>'+
+      '</div>'+
+      (completo?'<span class="tag tag-v" style="font-size:11px;white-space:nowrap">✓ Completo</span>'
+        :'<span class="tag" style="background:#FFF3CD;color:#856404;font-size:11px;white-space:nowrap">Falta '+x.sin+' comprobante'+(x.sin>1?'s':'')+'</span>')+
+    '</div>'+
+    x.pagos.sort(function(a,b){ return (b.fecha||'')<(a.fecha||'')?-1:1; }).map(htmlPagoRetencion).join('');
+  }).join('');
+}
+function htmlPagoRetencion(p){
+  var tiene=pagoTieneComprobanteRet(p), recibido=!!p.retencionRecibida;
+  var docs=(p.documentos||[]).map(function(d){ return d.numero; }).join(', ');
+  var idA=escUbic(p.id), inputId='retFile_'+String(p.id).replace(/[^A-Za-z0-9_-]/g,'_');
+  var marca=puedeMarcarRetencionRecibida();
+  var estado;
+  if(tiene) estado='<span class="tag tag-v" style="font-size:11px">✓ Cargado</span>';
+  else if(recibido) estado='<span class="tag tag-v" style="font-size:11px">✓ Recibido (sin archivo)</span>';
+  else estado='<span class="tag" style="background:#FFF3CD;color:#856404;font-size:11px">✗ Falta</span>';
+  var notas=[];
+  if(p.comprobanteRetencionSubidoPor) notas.push('Archivo agregado por '+escUbic(p.comprobanteRetencionSubidoPor.nombre||'')+' el '+escUbic(p.comprobanteRetencionSubidoPor.fecha||''));
+  if(recibido) notas.push('Marcado recibido por '+escUbic(p.retencionRecibida.nombre||'')+' el '+escUbic(p.retencionRecibida.fecha||''));
+  return '<div class="dsp-ped" style="grid-template-columns:minmax(0,1fr) auto">'+
+    '<div>'+
+      '<div class="dsp-nm">'+escUbic(p.fecha||'')+' · Doc. '+escUbic(docs)+'</div>'+
+      '<div class="dsp-meta">IVA retenido <strong>$'+formatearNumeroConMiles(ivaRetenidoDePago(p)||0,2)+'</strong> · Cobrado $'+formatearNumeroConMiles(p.montoUSD||0,2)+' · VEND '+escUbic(p.vendedor||'')+' · Pago '+escUbic(p.estado||'')+'</div>'+
+      (notas.length?'<div class="dsp-items">'+notas.join(' · ')+'</div>':'')+
+      '<div class="dsp-trline"><a onclick="verPagoDesdeRetenciones(&quot;'+idA+'&quot;)">Ver pago</a></div>'+
+    '</div>'+
+    '<div class="dsp-side">'+
+      '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">'+(tiene?htmlComprobantesRetencion(p.retencionComprobantesUrls,40):'')+estado+'</div>'+
+      '<div class="dsp-btnrow" style="justify-content:flex-end">'+
+        '<label class="dsp-btn sm" style="display:inline-flex;align-items:center;cursor:pointer;margin:0;text-transform:none;letter-spacing:0;font-size:12px">'+(tiene?'+ Agregar archivo':'Subir comprobante')+
+          '<input type="file" id="'+inputId+'" accept="image/*,application/pdf" multiple style="display:none" onchange="subirComprobanteRetencionDesdeAdmin(&quot;'+idA+'&quot;, this)"></label>'+
+        (marca && !tiene && !recibido?'<button class="dsp-btn sm ok" onclick="marcarRetencionRecibida(&quot;'+idA+'&quot;, true)">✓ Marcar recibido</button>':'')+
+        (marca && recibido?'<button class="dsp-undo" onclick="marcarRetencionRecibida(&quot;'+idA+'&quot;, false)">Quitar marca</button>':'')+
+      '</div>'+
+    '</div>'+
+  '</div>';
+}
+// 01/20: marcar (o desmarcar) el comprobante como recibido sin subir archivo
+function marcarRetencionRecibida(id, marcar){
+  if(!puedeMarcarRetencionRecibida()){ toast('Solo 01 y 20'); return; }
+  var p=RET_PAGOS.find(function(x){ return x.id===id; });
+  if(!p){ toast('Pago no encontrado'); return; }
+  if(!marcar && !confirm('¿Quitar la marca de comprobante recibido de este pago?')) return;
+  transaccionPagoCobranza(p.vendedor, p.id, function(actual){
+    if(!actual) throw errorCobroNegocio('Este pago no se encontro en Firebase. Toca Actualizar.');
+    if(marcar) actual.retencionRecibida={codigo:VEND.codigo, nombre:VEND.nombre, fecha:new Date().toLocaleString('es-VE')};
+    else delete actual.retencionRecibida;
+    return actual;
+  }, {tocaCxC:false}).then(function(guardado){
+    for(var i=0;i<RET_PAGOS.length;i++){ if(RET_PAGOS[i].id===guardado.id){ RET_PAGOS[i]=guardado; break; } }
+    toast(marcar?'Marcado como recibido':'Marca quitada');
+    renderRetenciones();
+  }).catch(function(e){ avisarErrorCobro(e, marcar?'marcar el comprobante':'quitar la marca'); });
+}
+function excelRetenciones(){
+  if(typeof XLSX==='undefined'){ toast('Excel no disponible'); return; }
+  var lista=retencionesFiltradas();
+  if(!lista.length){ toast('No hay datos para exportar'); return; }
+  var filas=[['Control de retenciones de IVA'],[(document.getElementById('retDesde').value||'inicio')+' al '+(document.getElementById('retHasta').value||'hoy')],[],
+    ['Cod. cliente','Cliente','RIF','Fecha pago','Documentos','Vendedor','Estado pago','IVA retenido','Cobrado','Comprobante','Archivo agregado por','Recibido marcado por']];
+  lista.slice().sort(function(a,b){ return String(a.clienteNombre).localeCompare(String(b.clienteNombre)) || ((a.fecha||'')<(b.fecha||'')?-1:1); }).forEach(function(p){
+    var cli=CLIENTES.find(function(c){ return c.id===p.clienteId; })||{};
+    filas.push([p.clienteId, p.clienteNombre||'', cli.rif||'', p.fecha||'', (p.documentos||[]).map(function(d){ return d.numero; }).join(', '), 'VEND '+(p.vendedor||''), p.estado||'',
+      Math.round((ivaRetenidoDePago(p)||0)*100)/100, Math.round((p.montoUSD||0)*100)/100,
+      pagoTieneComprobanteRet(p)?'Cargado':(p.retencionRecibida?'Recibido (sin archivo)':'FALTA'),
+      p.comprobanteRetencionSubidoPor?p.comprobanteRetencionSubidoPor.nombre:'', p.retencionRecibida?(p.retencionRecibida.nombre+' '+p.retencionRecibida.fecha):'']);
+  });
+  var wb=XLSX.utils.book_new(), ws=XLSX.utils.aoa_to_sheet(filas);
+  ws['!cols']=[{wch:10},{wch:34},{wch:14},{wch:11},{wch:22},{wch:10},{wch:12},{wch:12},{wch:11},{wch:20},{wch:20},{wch:30}];
+  XLSX.utils.book_append_sheet(wb, ws, 'Retenciones');
+  XLSX.writeFile(wb, 'control_retenciones_iva.xlsx');
+  toast('Excel generado');
+}
+
+function cargarRetenciones(){
+  var cont=document.getElementById('adminTab-retenciones');
+  if(!cont) return;
+  if(!puedeVerRetenciones()){ cont.innerHTML='<div class="dsp-card"><div class="dsp-empty">Solo 00, 01 y 20 pueden ver esta seccion.</div></div>'; return; }
+  if(!document.getElementById('retLista')) cont.innerHTML=htmlTabRetenciones();
+  document.getElementById('retLista').innerHTML='<div class="dsp-empty">Cargando pagos...</div>';
+  cargarTodosPagosCobranzaFirebase(function(pagos){
+    RET_PAGOS=(pagos||[]).filter(function(p){ return p.retencionIVA && p.estado!=='rechazado' && p.estado!=='anulado'; });
+    var vs={}; RET_PAGOS.forEach(function(p){ vs[p.vendedor||'']=true; });
+    var sel=document.getElementById('retVend'), prev=sel.value;
+    sel.innerHTML='<option value="">Todos</option>'+Object.keys(vs).sort().map(function(v){ return '<option value="'+escUbic(v)+'">VEND '+escUbic(v)+' '+escUbic(nombreVendedorCodigo(v))+'</option>'; }).join('');
+    sel.value=prev;
+    renderRetenciones();
+  });
+}
+function verPagoDesdeRetenciones(id){
+  var p=RET_PAGOS.find(function(x){ return x.id===id; });
+  if(p && !PAGOS_COBRANZA.some(function(x){ return x.id===id; }) && !(PAGOS_COBRANZA_TODOS||[]).some(function(x){ return x.id===id; })) PAGOS_COBRANZA_TODOS.push(p);
+  abrirDetallePagoCobro(id);
+}
+function subirComprobanteRetencionDesdeAdmin(id, input){
+  if(!puedeVerRetenciones()) return;
+  var files=Array.prototype.slice.call(input.files||[]);
+  if(!files.length) return;
+  var p=RET_PAGOS.find(function(x){ return x.id===id; });
+  if(!p){ toast('Pago no encontrado'); return; }
+  toast('Subiendo comprobante...');
+  var base='clientes_nuevos/comprobantes_pago/'+id+'/';
+  Promise.all(files.map(function(f, i){ return subirComprobanteRetencion(f, base+'retencion_admin_'+Date.now()+'_'+i); })).then(function(urls){
+    return transaccionPagoCobranza(p.vendedor, p.id, function(actual){
+      if(!actual) throw errorCobroNegocio('Este pago no se encontro en Firebase. Toca Actualizar.');
+      actual.retencionComprobantesUrls=(actual.retencionComprobantesUrls||[]).concat(urls);
+      actual.comprobanteRetencionSubidoPor={codigo:VEND.codigo, nombre:VEND.nombre, fecha:new Date().toLocaleString('es-VE')};
+      return actual;
+    }, {tocaCxC:false});
+  }).then(function(guardado){
+    for(var i=0;i<RET_PAGOS.length;i++){ if(RET_PAGOS[i].id===guardado.id){ RET_PAGOS[i]=guardado; break; } }
+    toast('Comprobante guardado');
+    renderRetenciones();
+  }).catch(function(e){
+    input.value='';
+    avisarErrorCobro(e, 'guardar el comprobante');
+  });
 }
 
 function renderListasPrecioAdmin(){
@@ -5093,13 +5399,23 @@ function ivaInfoLista(lista){
 // facturas fiscales desde cierto numero se guardan con prefijo (ej. F-1400).
 // Los documentos anteriores a ese numero y todas las notas conservan su
 // numero simple. Se configura en Admin -> Cuentas por Cobrar (config/cxc_serie).
-var CXC_SERIE={prefijoFiscal:'F-', fiscalDesde:1323};
+var CXC_SERIE={prefijoFiscal:'F-', fiscalDesde:1323, sinCruceDesde:'2026-12-03'};
+// Desde esta fecha de EMISION (yyyy-mm-dd) la nota y la factura del mismo
+// cliente y dia ya NO se cruzan: se cargan las dos como documentos separados,
+// sin importar el monto. Antes de esa fecha se mantiene el cruce de siempre
+// (asi no se duplican deudas viejas ni se mueven documentos con abonos).
+function sinCruceParaEmision(emision){
+  if(!CXC_SERIE.sinCruceDesde) return false;
+  var iso=fechaToISO(String(emision||''));
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && iso>=CXC_SERIE.sinCruceDesde;
+}
 function cargarCxCSerieConfig(doc){
   try{
     if(doc && doc.exists){
       var d=JSON.parse(doc.data().data||'{}');
       if(d.prefijoFiscal!==undefined) CXC_SERIE.prefijoFiscal=String(d.prefijoFiscal);
       if(!isNaN(parseInt(d.fiscalDesde,10))) CXC_SERIE.fiscalDesde=parseInt(d.fiscalDesde,10);
+      if(d.sinCruceDesde!==undefined) CXC_SERIE.sinCruceDesde=d.sinCruceDesde||'';
     }
   }catch(e){}
   try{ renderCxCSerieAdmin(); }catch(e){}
@@ -5120,7 +5436,21 @@ function renderCxCSerieAdmin(){
   var a=document.getElementById('cxcSeriePrefijo'), b=document.getElementById('cxcSerieDesde'), t=document.getElementById('cxcSerieEjemplo');
   if(a) a.value=CXC_SERIE.prefijoFiscal;
   if(b) b.value=CXC_SERIE.fiscalDesde;
+  var sc=document.getElementById('cxcSinCruceDesde'); if(sc) sc.value=CXC_SERIE.sinCruceDesde||'';
   if(t) t.textContent='Ejemplo: la factura '+CXC_SERIE.fiscalDesde+' se guardara como '+CXC_SERIE.prefijoFiscal+CXC_SERIE.fiscalDesde+'; la '+(CXC_SERIE.fiscalDesde-1)+' y las notas conservan su numero.';
+}
+function guardarCxCSinCruce(){
+  if(!VEND || !(VEND.codigo==='01'||VEND.codigo==='20')){ toast('Solo 01 y 20'); return; }
+  var f=(document.getElementById('cxcSinCruceDesde').value||'').trim();
+  var msg=f?('Desde el '+f.split('-').reverse().join('/')+' (fecha de emision), la nota y la factura del mismo cliente y dia se cargaran como DOS documentos separados, sin cruzarse, sin importar el monto. Antes de esa fecha se mantiene el cruce.\n\nSe aplica en la proxima carga o al tocar "Recalcular cruce".'):'Se volvera a cruzar nota y factura en TODAS las fechas, como antes. ¿Continuar?';
+  if(!confirm(msg)) return;
+  db.collection('config').doc('cxc_serie').set({
+    data:JSON.stringify({prefijoFiscal:CXC_SERIE.prefijoFiscal, fiscalDesde:CXC_SERIE.fiscalDesde, sinCruceDesde:f}), actualizado:new Date().toISOString(), por:VEND.codigo
+  }).then(function(){
+    CXC_SERIE.sinCruceDesde=f;
+    renderCxCSerieAdmin();
+    toast('Guardado. Toca "Recalcular cruce" para aplicarlo a lo ya cargado');
+  }).catch(function(){ toast('Error guardando en Firebase'); });
 }
 function guardarCxCSerie(){
   if(!VEND || !(VEND.codigo==='01'||VEND.codigo==='20')){ toast('Solo 01 y 20'); return; }
@@ -5136,9 +5466,9 @@ function guardarCxCSerie(){
   if(afectados>0) msg+='\n\nATENCION: hay '+afectados+' documento(s) fiscales con prefijo o con abonos hechos en la app. Cambiar el prefijo o bajar el numero los renombraria y esos abonos podrian perderse. Continuar solo si estas seguro.';
   if(!confirm(msg)) return;
   db.collection('config').doc('cxc_serie').set({
-    data:JSON.stringify({prefijoFiscal:pf, fiscalDesde:desde}), actualizado:new Date().toISOString(), por:VEND.codigo
+    data:JSON.stringify({prefijoFiscal:pf, fiscalDesde:desde, sinCruceDesde:CXC_SERIE.sinCruceDesde}), actualizado:new Date().toISOString(), por:VEND.codigo
   }).then(function(){
-    CXC_SERIE={prefijoFiscal:pf, fiscalDesde:desde};
+    CXC_SERIE={prefijoFiscal:pf, fiscalDesde:desde, sinCruceDesde:CXC_SERIE.sinCruceDesde};
     renderCxCSerieAdmin();
     toast('Serie fiscal guardada');
   }).catch(function(){ toast('Error guardando en Firebase'); });
@@ -12884,7 +13214,9 @@ function ajustarModoCargaCxC(){
 }
 
 function adminTab(tab){
-  var tabs=['inventario','precios','vendedores','clientes','docs','cxc','historico','reposicion','comisiones','tasas','iva','despacho','listas'];
+  var tabs=['inventario','precios','vendedores','clientes','docs','cxc','historico','reposicion','comisiones','tasas','iva','despacho','listas','retenciones'];
+  var btnRet=document.getElementById('atab-retenciones'); if(btnRet) btnRet.style.display=esAdminCompleto()?'':'none';
+  if(tab==='retenciones' && !esAdminCompleto()) tab='inventario';
   for(var i=0;i<tabs.length;i++){
     var el=document.getElementById('adminTab-'+tabs[i]);
     if(el) el.style.display=(tabs[i]===tab)?'block':'none';
@@ -12896,6 +13228,7 @@ function adminTab(tab){
   if(tab==='inventario') renderAdminInv();
   if(tab==='iva') renderAdminIva();
   if(tab==='despacho') despInit();
+  if(tab==='retenciones') cargarRetenciones();
   if(tab==='listas'){
     document.getElementById('lpAdminContenido').innerHTML='<div style="color:#aaa;text-align:center;padding:12px">Cargando...</div>';
     cargarConfigListas(renderListasPrecioAdmin);
@@ -18099,6 +18432,8 @@ function fusionarBasesRealFiscal(realDocs, fiscalDocs){
     var candidatos=fiscalPorGrupo[key]||[];
     var matchIdx=-1, tipoMatch=null;
     var baseReal=baseImponible(r);
+    // Desde la fecha de corte, nota y factura no se cruzan: van separadas
+    if(sinCruceParaEmision(r.emision)) candidatos=[];
     for(var j=0;j<candidatos.length;j++){
       var idKey=key+'#'+j;
       if(usados[idKey]) continue;
@@ -23532,7 +23867,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-01-2300';
+var APP_VERSION='2026-12-03-2300';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
