@@ -1163,7 +1163,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
         <div class="cx-head">
           <div><h3 class="cx-h">Cargar bases de Cuentas por Cobrar</h3>
           <div class="dsp-sub">Sube los Excel de Profit (Facturas por Numero, "Sin Cancelar"). Cada casilla muestra cuándo y cuántos documentos se cargaron por última vez.</div></div>
-          <div class="dsp-btnrow"><button class="dsp-btn sm" onclick="verHistorialCargasCxC()">Historial de cargas</button><button class="dsp-btn sm" onclick="recalcularCruceCxC()">Recalcular cruce</button></div>
+          <div class="dsp-btnrow"><button class="dsp-btn sm" onclick="verHistorialCargasCxC()">Historial de cargas</button><button class="dsp-btn sm" onclick="recalcularCruceCxC()">Recalcular cruce</button><button class="dsp-btn sm" id="btnAjustesPerdidos" onclick="abrirAjustesPerdidos()">Ajustes manuales no aplicados</button></div>
         </div>
         <div class="dsp-f" style="margin-bottom:12px;max-width:560px">
           <label>Modo de carga</label>
@@ -13216,6 +13216,7 @@ function ajustarModoCargaCxC(){
 function adminTab(tab){
   var tabs=['inventario','precios','vendedores','clientes','docs','cxc','historico','reposicion','comisiones','tasas','iva','despacho','listas','retenciones'];
   var btnRet=document.getElementById('atab-retenciones'); if(btnRet) btnRet.style.display=esAdminCompleto()?'':'none';
+  var bAP=document.getElementById('btnAjustesPerdidos'); if(bAP) bAP.style.display=(VEND&&(VEND.codigo==='01'||VEND.codigo==='20'))?'':'none';
   if(tab==='retenciones' && !esAdminCompleto()) tab='inventario';
   for(var i=0;i<tabs.length;i++){
     var el=document.getElementById('adminTab-'+tabs[i]);
@@ -18354,6 +18355,122 @@ function parsearExcelCxC(file, callback){
 // ya no coincidia con nada, y la proteccion fallaba. Comparar siempre
 // contra el saldo actual (que sí refleja la suma de todos los abonos)
 // funciona sin importar cuantos se hayan acumulado.
+// ═══ Ajustes manuales que se perdieron al recalcular (01/20) ═══
+// Antes, "Editar saldo" no protegia el documento: al recalcular el cruce o
+// cargar un Excel volvia al saldo de Profit. El registro de ajustes
+// (config/ajustes_saldo_cxc) si los conserva: aqui se listan los que ya no
+// estan aplicados y se pueden volver a aplicar.
+var AJ_REC_LISTA=[];
+function ajustesManualesNoAplicados(){
+  // Ultimo ajuste de cada documento
+  var ult={};
+  (AJUSTES_SALDO_CXC||[]).forEach(function(a, i){ if(!ult[a.numero] || (ult[a.numero].i<i)) ult[a.numero]={a:a, i:i}; });
+  var out=[];
+  Object.keys(ult).forEach(function(num){
+    var a=ult[num].a;
+    if(a.reaplicado) return;
+    var doc=CUENTAS_COBRAR.find(function(d){ return d.numero===num; });
+    if(!doc) return;   // ya no esta en cuentas por cobrar (pagado o eliminado)
+    if(doc.ajusteManual && doc.ajusteManual.fecha===a.fechaTxt) return;   // sigue aplicado
+    var delta=Math.round(((a.saldoAnterior||0)-(a.saldoNuevo||0))*100)/100;
+    // Si el saldo de hoy ya es igual o "mas alla" del ajustado, Profit ya lo
+    // absorbio (o hubo abonos): no se considera perdido
+    if(delta>=0 && (doc.saldo||0)<=(a.saldoNuevo||0)+0.01) return;
+    if(delta<0 && (doc.saldo||0)>=(a.saldoNuevo||0)-0.01) return;
+    // Si el saldo actual volvio al de antes del ajuste, claramente se perdio
+    var volvio=Math.abs((doc.saldo||0)-(a.saldoAnterior||0))<=0.01;
+    out.push({a:a, doc:doc, delta:delta, saldoActual:doc.saldo, saldoQueda:Math.round(((doc.saldo||0)-delta)*100)/100, volvio:volvio});
+  });
+  out.sort(function(x,y){ return (y.volvio?1:0)-(x.volvio?1:0) || String(x.doc.clienteNombre).localeCompare(String(y.doc.clienteNombre)); });
+  return out;
+}
+function abrirAjustesPerdidos(){
+  if(!(VEND && (VEND.codigo==='01'||VEND.codigo==='20'))){ toast('Solo 01 y 20'); return; }
+  var m=document.getElementById('mAjustesPerdidos');
+  if(!m){
+    m=document.createElement('div'); m.className='modal-bg dsp-scope'; m.id='mAjustesPerdidos'; m.style.zIndex='260';
+    m.innerHTML='<div class="modal" style="max-width:760px">'+
+      '<div class="dsp-mhead"><div><h3>Ajustes manuales no aplicados</h3><div class="dsp-sub">Ajustes hechos con "Editar saldo" que ya no estan en el documento (se perdieron al recalcular o al cargar un Excel). Marca los que quieres volver a aplicar.</div></div>'+
+      '<button class="dsp-x" onclick="cerrarModal(\'mAjustesPerdidos\')">✕</button></div>'+
+      '<div id="ajRecLista"><div class="dsp-empty">Cargando...</div></div>'+
+      '<div class="dsp-mfoot"><span class="dsp-meta" id="ajRecSel"></span><div class="dsp-btnrow"><button class="dsp-btn" onclick="cerrarModal(\'mAjustesPerdidos\')">Cerrar</button><button class="dsp-btn pri" onclick="reaplicarAjustesPerdidos()">Volver a aplicar los marcados</button></div></div>'+
+    '</div>';
+    m.addEventListener('click', function(ev){ if(ev.target===m) cerrarModal('mAjustesPerdidos'); });
+    document.body.appendChild(m);
+  }
+  m.classList.add('open');
+  document.getElementById('ajRecLista').innerHTML='<div class="dsp-empty">Cargando...</div>';
+  Promise.all([refrescarCxCDesdeFirebase().catch(function(){}), new Promise(function(r){ cargarAjustesSaldoCxC(r); })]).then(renderAjustesPerdidos);
+}
+function renderAjustesPerdidos(){
+  AJ_REC_LISTA=ajustesManualesNoAplicados();
+  var el=document.getElementById('ajRecLista');
+  if(!AJ_REC_LISTA.length){ el.innerHTML='<div class="dsp-empty">Todos los ajustes manuales registrados estan aplicados.</div>'; document.getElementById('ajRecSel').textContent=''; return; }
+  el.innerHTML=AJ_REC_LISTA.map(function(x, i){
+    var a=x.a;
+    return '<div class="dsp-item"><label class="dsp-check" style="align-items:flex-start;cursor:pointer">'+
+      '<input type="checkbox" class="aj-rec-chk" data-i="'+i+'" '+(x.volvio?'checked':'')+' onchange="contarAjRec()" style="margin-top:2px">'+
+      '<div style="flex:1;min-width:0">'+
+        '<div class="dsp-nm">'+escUbic(x.doc.numero)+' · '+escUbic(x.doc.clienteNombre||'')+' <span style="font-weight:400;color:#888">VEND '+escUbic(x.doc.vendedor||'')+'</span></div>'+
+        '<div class="dsp-meta">Ajuste del '+escUbic(a.fechaTxt||'')+': $'+formatearNumeroConMiles(a.saldoAnterior||0,2)+' → $'+formatearNumeroConMiles(a.saldoNuevo||0,2)+' ('+(x.delta>=0?'rebaja $':'aumento $')+formatearNumeroConMiles(Math.abs(x.delta),2)+') · '+escUbic(TIPOS_AJUSTE_SALDO[a.tipo||'sin_tipo']||'')+'</div>'+
+        '<div class="dsp-items">Motivo: '+escUbic(a.motivo||'')+' · '+escUbic(a.por||'')+'</div>'+
+        '<div class="dsp-trline">Saldo hoy: <strong>$'+formatearNumeroConMiles(x.saldoActual,2)+'</strong> → quedaria en <strong>$'+formatearNumeroConMiles(x.saldoQueda,2)+'</strong>'+
+          (x.volvio?'':' <span style="color:#8a5a10">· el saldo cambio desde el ajuste (abonos o cambios en Profit): revisa antes de aplicarlo</span>')+'</div>'+
+      '</div></label></div>';
+  }).join('');
+  contarAjRec();
+}
+function contarAjRec(){
+  var n=document.querySelectorAll('.aj-rec-chk:checked').length;
+  document.getElementById('ajRecSel').textContent=n+' de '+AJ_REC_LISTA.length+' marcado(s)';
+}
+function reaplicarAjustesPerdidos(){
+  var sel=Array.prototype.slice.call(document.querySelectorAll('.aj-rec-chk:checked')).map(function(c){ return AJ_REC_LISTA[parseInt(c.getAttribute('data-i'))]; });
+  if(!sel.length){ toast('Marca al menos un ajuste'); return; }
+  if(!confirm('Se van a volver a aplicar '+sel.length+' ajuste(s) sobre el saldo actual de cada documento. ¿Continuar?')) return;
+  var refCxC=db.collection('config').doc('cuentas_cobrar'), refLog=db.collection('config').doc('ajustes_saldo_cxc');
+  var resultado=null, por=VEND.nombre+' (VEND '+VEND.codigo+')', fecha=new Date().toLocaleString('es-VE');
+  var tx=db.runTransaction(function(t){
+    resultado=null;
+    return Promise.all([t.get(refCxC), t.get(refLog)]).then(function(docs){
+      var cxc=JSON.parse(docs[0].data().data||'[]');
+      var log=[]; try{ log=docs[1].exists?JSON.parse(docs[1].data().data||'[]'):[]; }catch(e){}
+      var aplicados=0, saltados=[];
+      sel.forEach(function(x){
+        var d=cxc.find(function(k){ return k.numero===x.doc.numero; });
+        if(!d || Math.abs((d.saldo||0)-(x.saldoActual||0))>0.01){ saltados.push(x.doc.numero); return; }
+        var antes=d.saldo;
+        d.saldo=Math.round((d.saldo-x.delta)*100)/100;
+        marcarAjusteManualDoc(d, antes);
+        d.ajusteManual={saldoAnterior:antes, saldoNuevo:d.saldo, motivo:x.a.motivo, tipo:x.a.tipo, realizadoPor:x.a.por, fecha:x.a.fechaTxt, reaplicadoPor:por, fechaReaplicado:fecha};
+        // Se marca en el registro (no se agrega otro ajuste: no se cuenta dos veces)
+        for(var i=log.length-1;i>=0;i--){ if(log[i].numero===x.a.numero && log[i].fechaTxt===x.a.fechaTxt){ log[i].reaplicado={por:por, fecha:fecha}; break; } }
+        aplicados++;
+      });
+      var iso=new Date().toISOString();
+      t.set(refCxC, {data:JSON.stringify(cxc), actualizado:iso});
+      t.set(refLog, {data:JSON.stringify(log), actualizado:iso});
+      resultado={cxc:cxc, log:log, aplicados:aplicados, saltados:saltados};
+    });
+  });
+  conTiempoLimite(tx, COBRO_TX_TIMEOUT_MS).then(function(){
+    CUENTAS_COBRAR=resultado.cxc; AJUSTES_SALDO_CXC=resultado.log;
+    toast(resultado.aplicados+' ajuste(s) aplicados');
+    if(resultado.saltados.length) alert('No se aplicaron porque su saldo cambio mientras revisabas: '+resultado.saltados.join(', ')+'. Vuelve a abrir la lista.');
+    try{ renderResumenCxC(); }catch(e){}
+    renderAjustesPerdidos();
+  }).catch(function(e){ avisarErrorCobro(e, 'aplicar los ajustes'); });
+}
+// Protege un documento ajustado a mano para que recalcular o cargar un
+// Excel no lo devuelva al saldo de Profit:
+//  - si el ajuste REBAJA el saldo: igual que un abono (se respeta mientras
+//    Profit traiga un saldo mayor; cuando Profit ya lo refleja, manda Profit)
+//  - si el ajuste SUBE el saldo: se respeta mientras el saldo de Profit no cambie
+function marcarAjusteManualDoc(d, saldoAntes){
+  if(d.saldo<saldoAntes-0.005){ d.abonadoEnApp=true; delete d.ajusteSube; }
+  else if(d.saldo>saldoAntes+0.005){ d.ajusteSube={saldoProfit:(d.ajusteSube&&d.ajusteSube.saldoProfit!==undefined)?d.ajusteSube.saldoProfit:saldoAntes}; }
+}
+
 function reconciliarCxC(nuevosDocs, callback){
   var actualMap={};
   for(var i=0;i<CUENTAS_COBRAR.length;i++){ actualMap[CUENTAS_COBRAR[i].numero]=CUENTAS_COBRAR[i]; }
@@ -18368,6 +18485,13 @@ function reconciliarCxC(nuevosDocs, callback){
   for(var i=0;i<nuevosDocs.length;i++){
     var nuevo=nuevosDocs[i];
     var actual=actualMap[nuevo.numero];
+    if(actual && actual.ajusteSube && Math.abs(nuevo.saldo-(actual.ajusteSube.saldoProfit||0))<=0.01){
+      // Ajuste manual que subio el saldo: Profit sigue igual, se respeta
+      resultado.push(actual);
+      mantenidos++;
+      mantenidosList.push({numero:actual.numero, clienteId:actual.clienteId, clienteNombre:actual.clienteNombre, saldo:actual.saldo});
+      continue;
+    }
     if(actual && actual.abonadoEnApp && nuevo.saldo>actual.saldo+0.01){
       resultado.push(actual);
       mantenidos++;
@@ -19309,6 +19433,8 @@ function ejecutarEditarSaldoCxC(){
       var saldoAnterior=doc.saldo;
       doc.saldo=nuevoSaldo;
       doc.ajusteManual={saldoAnterior:saldoAnterior, saldoNuevo:doc.saldo, motivo:motivo, tipo:tipo, realizadoPor:por, fecha:fechaTxt};
+      // Que recalcular el cruce o cargar un Excel no deshaga el ajuste
+      marcarAjusteManualDoc(doc, saldoAnterior);
       var cxcAntes=CUENTAS_COBRAR; CUENTAS_COBRAR=cxc;
       var ri; try{ ri=ratioIvaDocCobro(doc); } finally { CUENTAS_COBRAR=cxcAntes; }
       log.push({id:'AJ-'+Date.now(), fechaISO:fechaISO, fechaTxt:fechaTxt, numero:numero, clienteId:doc.clienteId, clienteNombre:doc.clienteNombre||'',
@@ -23867,7 +23993,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-03-2300';
+var APP_VERSION='2026-12-04-1030';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
