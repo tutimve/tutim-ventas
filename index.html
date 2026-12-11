@@ -990,6 +990,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
         <p style="font-size:12px;color:#666;margin-bottom:10px">Se crea un respaldo completo automaticamente antes de cargar la base de clientes o de Cuentas por Cobrar, y una vez al dia. Se guardan los ultimos 10.</p>
         <button class="btn btn-s btn-sm" onclick="verRespaldos()">Ver respaldos guardados</button>
         <button class="btn btn-s btn-sm" onclick="crearRespaldoManual()">Crear respaldo ahora</button>
+        <button class="btn btn-s btn-sm" onclick="abrirRastreoPedidos()">Rastrear pedidos de un cliente</button>
       </div>
     </div>
 
@@ -2683,6 +2684,10 @@ input[type=file]:hover{border-color:var(--azul-m)}
   <div class="modal">
     <h3 style="color:var(--verde)">Confirmar pago</h3>
     <div id="confirmarPagoResumen" style="font-size:13px;color:#555;background:#f7f8fb;border-radius:8px;padding:10px 12px;margin-bottom:12px"></div>
+    <div id="confirmarPagoAsigWrap" class="dsp-scope hidden" style="background:#FFF8E6;border:1px solid #f0d98a;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+      <div id="confirmarPagoAsigTxt" style="font-size:12px;color:#5c4400;margin-bottom:8px;line-height:1.45"></div>
+      <div class="dsp-f"><label>A nombre de</label><select id="confirmarPagoAsigSel"></select></div>
+    </div>
     <div id="confirmarPagoAvisoModo1" class="hidden" style="font-size:12px;color:#5c4400;background:#FFF3CD;border:1px solid #f0d98a;border-radius:8px;padding:10px 12px;margin-bottom:12px"></div>
 
     <div id="confirmarPagoPreguntaWrap">
@@ -13764,6 +13769,12 @@ function calcularComisiones(){
       }
     }
     var totalOmitidosPorYaContados=0;
+    var pendAsig=pagos.filter(function(p){
+      if(p.estado!=='confirmado' || pagosYaContadosIds[p.id] || !pagoAsignacionPendiente(p)) return false;
+      var fR=(p.fechaRegistroISO||'').substring(0,10);
+      if(!fR || fR<desde || fR>hasta) return false;
+      return vendSel==='todos' || vendSel===p.vendedor || vendSel===vendedorClienteDePago(p);
+    });
     var confirmados=pagos.filter(function(p){
       if(p.estado!=='confirmado') return false;
       var fReg=(p.fechaRegistroISO||'').substring(0,10);
@@ -13934,7 +13945,7 @@ function calcularComisiones(){
       recalcularTotalesComision(rNuevo);
       resultado.push(rNuevo);
     }
-    ULTIMO_CALCULO_COMISIONES={desde:desde, hasta:hasta, lista:resultado, omitidosPorYaContados:totalOmitidosPorYaContados};
+    ULTIMO_CALCULO_COMISIONES={desde:desde, hasta:hasta, lista:resultado, omitidosPorYaContados:totalOmitidosPorYaContados, pendAsig:pendAsig};
     renderResultadosComisiones();
   });
 }
@@ -14107,6 +14118,7 @@ function renderResultadosComisiones(){
   var avisoOmitidos=(d && d.omitidosPorYaContados>0)
     ?'<div style="background:#EAF2FF;color:var(--azul);font-size:12px;padding:8px 10px;border-radius:8px;margin-bottom:10px">'+d.omitidosPorYaContados+' cobro(s) de este periodo ya estaban incluidos en un reporte guardado anteriormente y no se volvieron a contar.</div>'
     :'';
+  avisoOmitidos=htmlPendientesAsignacionComisiones(d&&d.pendAsig)+avisoOmitidos;
   if(!d || !d.lista || d.lista.length===0){
     cont.innerHTML=avisoOmitidos+'<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">'+(d && d.omitidosPorYaContados>0?'Todos los cobros de este periodo ya estaban en reportes guardados':'Sin cobros confirmados para este rango/filtro')+'</div>';
     document.getElementById('comisionesExportWrap').classList.add('hidden');
@@ -14274,6 +14286,7 @@ function guardarReporteComisiones(){
   if(!puedeAccederComisiones()) return;
   var d=ULTIMO_CALCULO_COMISIONES;
   if(!d || !d.lista || d.lista.length===0){ toast('Genera un reporte primero'); return; }
+  if(d.pendAsig && d.pendAsig.length && !confirm('Hay '+d.pendAsig.length+' cobro(s) registrados por 01/20 a clientes de otros vendedores sin asignar (arriba del reporte). Si guardas ahora, quedan a nombre de quien los registro. ¿Guardar igual?')) return;
   var monedaActual=document.getElementById('comMonedaSelect')?document.getElementById('comMonedaSelect').value:'ambas';
   if(comisionEditandoId){
     var r=d.lista[0];
@@ -17354,6 +17367,181 @@ function crearRespaldoManual(){
     if(exito) toast('Respaldo creado correctamente');
     else toast('Error creando el respaldo, intenta de nuevo');
   });
+}
+
+// ═══ Rastreo de pedidos (solo lectura) ═══
+// Busca los pedidos de un cliente en los datos actuales y en todos los
+// respaldos guardados, y marca los que estaban en un respaldo y hoy ya no
+// estan (o que cambiaron de cliente / de vendedor). Sin texto: compara todos
+// los pedidos de los respaldos contra hoy. No modifica nada.
+var RASTREO_CACHE=null;
+function abrirRastreoPedidos(){
+  if(!(VEND && (VEND.codigo==='01'||VEND.codigo==='20'))) return;
+  var m=document.getElementById('mRastreoPed');
+  if(!m){
+    m=document.createElement('div'); m.className='modal-bg dsp-scope'; m.id='mRastreoPed'; m.style.zIndex='255';
+    m.innerHTML='<div class="modal" style="max-width:760px">'+
+      '<div class="dsp-mhead"><div><h3>Rastrear pedidos</h3></div><button class="dsp-x" onclick="cerrarModal(\'mRastreoPed\')">✕</button></div>'+
+      '<p class="dsp-note">Busca los pedidos de un cliente en los datos de hoy y en todos los respaldos guardados, y avisa si alguno desaparecio o cambio de cliente. Deja el campo vacio para revisar todos los pedidos. Solo lectura: no cambia nada.</p>'+
+      '<div class="dsp-grid" style="margin-bottom:10px"><div class="dsp-f dsp-span2"><label>Codigo, RIF o nombre del cliente</label><input type="text" id="rastreoQ" placeholder="Ej: 0705, J-41166372-7 o parte del nombre" onkeydown="if(event.key===\'Enter\')ejecutarRastreoPedidos()"></div></div>'+
+      '<div class="dsp-btnrow" style="margin-bottom:6px"><button class="dsp-btn pri" onclick="ejecutarRastreoPedidos()">Buscar</button><button class="dsp-btn" onclick="RASTREO_CACHE=null;ejecutarRastreoPedidos()">Volver a leer datos</button></div>'+
+      '<div id="rastreoRes" class="dsp-bodyscroll"></div>'+
+      '<div class="dsp-mfoot" style="justify-content:flex-end"><button class="dsp-btn" onclick="cerrarModal(\'mRastreoPed\')">Cerrar</button></div>'+
+    '</div>';
+    m.addEventListener('click', function(ev){ if(ev.target===m) cerrarModal('mRastreoPed'); });
+    document.body.appendChild(m);
+  }
+  document.getElementById('rastreoRes').innerHTML='';
+  m.classList.add('open');
+  setTimeout(function(){ var q=document.getElementById('rastreoQ'); if(q) q.focus(); },50);
+}
+function pedidosDeDocsVend(docs){
+  var out=[], cns=[];
+  docs.forEach(function(d){
+    var data=d.data?d.data():d; var vid=d.id;
+    var peds=[]; try{ peds=JSON.parse(data.pedidos||'[]'); }catch(e){}
+    peds.forEach(function(p){ if(p&&p.id!==undefined) out.push({vid:vid, p:p}); });
+    var c=[]; try{ c=JSON.parse(data.clientesNuevos||'[]'); }catch(e){}
+    c.forEach(function(x){ if(x) cns.push({vid:vid, c:x}); });
+  });
+  return {peds:out, cns:cns};
+}
+function cargarDatosRastreo(cb){
+  if(RASTREO_CACHE){ cb(RASTREO_CACHE); return; }
+  Promise.all([
+    db.collection('vendedores').get({source:'server'}),
+    db.collection('backups').orderBy('fecha','desc').get({source:'server'})
+  ]).then(function(r){
+    var hoy=pedidosDeDocsVend(r[0].docs);
+    var metas=r[1].docs.map(function(d){ var x=d.data(); return {id:d.id, fecha:x.fecha, tipo:x.tipo}; });
+    return Promise.all(metas.map(function(mt){
+      return db.collection('backups').doc(mt.id).collection('vendedores').get({source:'server'}).then(function(s){
+        var x=pedidosDeDocsVend(s.docs); mt.peds=x.peds; mt.cns=x.cns; return mt;
+      }).catch(function(){ mt.peds=[]; mt.cns=[]; mt.error=true; return mt; });
+    })).then(function(resps){
+      RASTREO_CACHE={hoy:hoy, resps:resps, leido:new Date()};
+      cb(RASTREO_CACHE);
+    });
+  }).catch(function(e){ console.log('rastreo', e); cb(null); });
+}
+function fechaPedISO(p){ var f=String(p.fecha||'').split(',')[0].trim(); return f?fechaToISO(f):''; }
+function ejecutarRastreoPedidos(){
+  var res=document.getElementById('rastreoRes');
+  var q=(document.getElementById('rastreoQ').value||'').trim();
+  res.innerHTML='<div class="dsp-empty">Leyendo pedidos de hoy y de los respaldos...</div>';
+  cargarDatosRastreo(function(D){
+    if(!D){ res.innerHTML='<div class="dsp-empty" style="color:var(--rojo)">No se pudieron leer los datos. Revisa la conexion e intenta de nuevo.</div>'; return; }
+    res.innerHTML=htmlRastreoPedidos(D, q);
+  });
+}
+function criterioRastreo(q, D){
+  if(!q) return null;
+  var qn=normTxtLP(q), qr=normalizarRif(q), codigos={}, rifs={}, desc=[];
+  var cli=CLIENTES_PROFIT.find(function(c){ return c.id===q || c.id===q.padStart(4,'0'); });
+  if(!cli && qr.length>=6) cli=CLIENTES_PROFIT.find(function(c){ return normalizarRif(c.rif)===qr; });
+  if(cli){
+    codigos[cli.id]=1;
+    var raiz=cli.matriz||cli.id; codigos[raiz]=1;
+    CLIENTES_PROFIT.forEach(function(c){ if(c.matriz===raiz){ codigos[c.id]=1; } });
+    var rn=normalizarRif(cli.rif); if(rn.length>=6) rifs[rn]=1;
+    desc.push(cli.id+' '+cli.nombre);
+  } else if(qr.length>=6 && /\d{5,}/.test(qr)) rifs[qr]=1;
+  // clientes provisionales (NEW-) con el mismo RIF o nombre, hoy o en respaldos
+  var fuentesCn=[D.hoy.cns].concat(D.resps.map(function(r){ return r.cns; }));
+  fuentesCn.forEach(function(lst){ lst.forEach(function(x){
+    var c=x.c, rn=normalizarRif(c.rif);
+    if((rn && rifs[rn]) || (!cli && !Object.keys(rifs).length && qn.length>=3 && normTxtLP(c.nombre).indexOf(qn)>=0)) codigos[c.id]=1;
+  }); });
+  return {cli:cli, codigos:codigos, rifs:rifs, qn:qn, porNombre:!cli && !Object.keys(rifs).length && qn.length>=3};
+}
+function pedidoCoincide(p, K){
+  if(!K) return true;
+  var c=p.cliente||{};
+  if(c.id && K.codigos[c.id]) return true;
+  var rn=normalizarRif(c.rif); if(rn && K.rifs[rn]) return true;
+  if(K.porNombre && normTxtLP(c.nombre).indexOf(K.qn)>=0) return true;
+  return false;
+}
+function htmlRastreoPedidos(D, q){
+  var esc=escUbic, K=criterioRastreo(q, D);
+  var hoyMap={}; D.hoy.peds.forEach(function(x){ hoyMap[String(x.p.id)]=x; });
+  var hoyCoinc=D.hoy.peds.filter(function(x){ return pedidoCoincide(x.p, K); });
+  // pedidos vistos en respaldos
+  var visto={};
+  D.resps.slice().reverse().forEach(function(r){ // del mas viejo al mas nuevo
+    r.peds.forEach(function(x){
+      var id=String(x.p.id);
+      var enHoy=hoyMap[id];
+      if(!pedidoCoincide(x.p, K) && !(enHoy && pedidoCoincide(enHoy.p, K))) return;
+      var v=visto[id]||(visto[id]={id:id, primero:r, ultimo:r, x:x});
+      v.ultimo=r; v.x=x;
+    });
+  });
+  var desaparecidos=[], cambiados=[];
+  Object.keys(visto).forEach(function(id){
+    var v=visto[id], h=hoyMap[id];
+    if(!h){ desaparecidos.push(v); return; }
+    var antes=v.x.p.cliente||{}, ahora=h.p.cliente||{};
+    var cambios=[];
+    if((antes.id||'')!==(ahora.id||'')) cambios.push('cliente '+(antes.id||'?')+' → '+(ahora.id||'?'));
+    if(v.x.vid!==h.vid) cambios.push('vendedor '+v.x.vid+' → '+h.vid);
+    if(cambios.length) cambiados.push({v:v, h:h, cambios:cambios});
+  });
+  var sinErr=D.resps.filter(function(r){ return !r.error; });
+  var masViejo=sinErr.length?sinErr[sinErr.length-1]:null;
+  var preCli=D.resps.filter(function(r){ return r.tipo==='pre-carga-clientes'; });
+  var fmt=function(iso){ try{ return new Date(iso).toLocaleString('es-VE',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return iso; } };
+  var h='';
+  if(K){
+    if(K.cli){
+      var pf=K.cli.pf||{}, extra=[];
+      if(pf.FECHA_REG!==undefined) extra.push('registrado en Profit: '+esc(textoValorPf('f',pf.FECHA_REG)));
+      if(pf.FEC_ULT_VE!==undefined) extra.push('ultima venta en Profit: '+esc(textoValorPf('f',pf.FEC_ULT_VE)));
+      var grupo=Object.keys(K.codigos).filter(function(c){ return c!==K.cli.id; });
+      h+='<div class="dsp-estado" style="margin-top:6px"><div><div class="nm">'+esc(K.cli.id+' · '+K.cli.nombre)+'</div><div class="mt">RIF '+esc(K.cli.rif||'—')+(extra.length?' · '+extra.join(' · '):'')+(grupo.length?'<br>Tambien se buscan: '+esc(grupo.join(', ')):'')+'</div></div></div>';
+    } else if(K.porNombre){
+      h+='<div class="dsp-note" style="margin-top:8px">Busqueda por nombre: "'+esc(q)+'"</div>';
+    } else if(!Object.keys(K.rifs).length){
+      return '<div class="dsp-empty">No encontre ese cliente. Escribe el codigo, el RIF o al menos 3 letras del nombre.</div>';
+    }
+  }
+  h+='<div class="dsp-stats" style="margin-top:12px">'+
+    '<div class="dsp-stat"><div class="n">'+hoyCoinc.length+'</div><div class="l">Pedidos hoy en la app</div></div>'+
+    '<div class="dsp-stat'+(desaparecidos.length?' warn':'')+'"><div class="n">'+desaparecidos.length+'</div><div class="l">Estaban en un respaldo y hoy no</div></div>'+
+    '<div class="dsp-stat'+(cambiados.length?' warn':'')+'"><div class="n">'+cambiados.length+'</div><div class="l">Cambiaron de cliente o vendedor</div></div>'+
+    '<div class="dsp-stat"><div class="n">'+sinErr.length+'</div><div class="l">Respaldos revisados</div></div>'+
+  '</div>';
+  // conclusion
+  var cobertura=masViejo?('Los respaldos cubren desde el '+fmt(masViejo.fecha)+(preCli.length?' e incluyen '+preCli.length+' tomado'+(preCli.length>1?'s':'')+' justo antes de cargar clientes ('+preCli.map(function(r){return fmt(r.fecha);}).join(', ')+')':' y no queda ninguno tomado antes de cargar clientes')+'.'):'No hay respaldos guardados para comparar.';
+  var concl;
+  if(desaparecidos.length) concl='<b style="color:var(--rojo)">Hay pedidos que estaban guardados y hoy no aparecen.</b> Revisa la lista de abajo.';
+  else if(cambiados.length) concl='<b>Ningun pedido desaparecio</b>, pero algunos cambiaron de cliente o de vendedor (abajo).';
+  else concl='<b style="color:#1E7B4F">Ningun pedido'+(K?' de este cliente':'')+' desaparecio ni cambio de cliente en los respaldos revisados.</b>'+(K?' Si una compra anterior no aparece aqui, no se registro en la app con este codigo, RIF o grupo: se hizo fuera de la app (directo en Profit) o antes del respaldo mas viejo.':'');
+  h+='<div class="dsp-note" style="margin:0 0 6px">'+concl+'<br>'+cobertura+'</div>';
+  function filaPed(p, vid, etiqueta, badge){
+    var c=p.cliente||{};
+    return '<div class="dsp-ped" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="dsp-nm">'+esc((c.id||'?')+' · '+(c.nombre||''))+'</div>'+
+      '<div class="dsp-meta">Pedido '+esc(p.id)+' · VEND '+esc(p.vendedor||vid)+(p.anulado?' · ANULADO':'')+(/^Pedido Profit #/.test(p.obs||'')?' · importado de Profit':'')+'</div>'+
+      (etiqueta?'<div class="dsp-items">'+etiqueta+'</div>':'')+'</div>'+
+      '<div class="dsp-side"><div class="dsp-fecha">'+esc(String(p.fecha||'').split(',')[0])+'</div><div class="dsp-nm">$'+(Number(p.monto)||0).toFixed(2)+'</div>'+(badge||'')+'</div></div>';
+  }
+  if(desaparecidos.length){
+    h+='<div class="dsp-sec">Desaparecidos ('+desaparecidos.length+')</div>';
+    desaparecidos.sort(function(a,b){ return fechaPedISO(b.x.p)<fechaPedISO(a.x.p)?-1:1; }).forEach(function(v){
+      h+=filaPed(v.x.p, v.x.vid, 'Visto por ultima vez en el respaldo del '+fmt(v.ultimo.fecha)+' ('+esc(v.ultimo.tipo||'')+')', '<span class="dsp-badge par">No esta hoy</span>');
+    });
+  }
+  if(cambiados.length){
+    h+='<div class="dsp-sec">Cambiaron ('+cambiados.length+')</div>';
+    cambiados.forEach(function(o){ h+=filaPed(o.h.p, o.h.vid, esc(o.cambios.join(' · ')), '<span class="dsp-badge pen">Cambio</span>'); });
+  }
+  if(K){
+    h+='<div class="dsp-sec">Pedidos de hoy ('+hoyCoinc.length+')</div>';
+    if(!hoyCoinc.length) h+='<div class="dsp-empty">Ningun pedido en la app para este cliente.</div>';
+    hoyCoinc.sort(function(a,b){ return fechaPedISO(b.p)<fechaPedISO(a.p)?-1:1; }).forEach(function(x){ h+=filaPed(x.p, x.vid, '', ''); });
+  }
+  h+='<div class="dsp-items" style="margin-top:10px">Datos leidos el '+fmt(D.leido.toISOString())+'.</div>';
+  return h;
 }
 
 // Pide confirmacion escrita antes de restaurar, dado lo delicado de la
@@ -21971,7 +22159,7 @@ function guardarPagoCobroInterno(){
   for(var i=0;i<cobroDocsSeleccionados.length;i++){
     var d=CUENTAS_COBRAR.find(function(x){return x.numero===cobroDocsSeleccionados[i];});
     if(d){
-      docsSeleccionadosInfo.push({numero:d.numero, saldo:d.saldo, vencimiento:d.vencimiento, emision:d.emision, iva:d.iva||0});
+      docsSeleccionadosInfo.push({numero:d.numero, saldo:d.saldo, vencimiento:d.vencimiento, emision:d.emision, iva:d.iva||0, vendedor:d.vendedor||''});
       sumaDocs+=d.saldo;
       // La retencion de IVA solo aplica a documentos FISCALES
       if(d.origenBase==='fiscal'){ hayDocFiscal=true; ivaTotalDocs+=(d.iva||0); }
@@ -22005,7 +22193,7 @@ function guardarPagoCobroInterno(){
   var pagoOriginal=esEdicion?PAGOS_COBRANZA.find(function(x){return x.id===pagoEditandoId;}):null;
   // A nombre de quien queda el cobro: si el cliente es de otro vendedor, se
   // pregunta (el vendedor del cliente puede perder la comision si no)
-  var vendCobro=VEND.codigo, vendCobroNombre=VEND.nombre;
+  var vendCobro=VEND.codigo, vendCobroNombre=VEND.nombre, asigAlRegistrar=null;
   if(!esEdicion){
     var wVend=document.getElementById('cobroVendWrap');
     if(wVend && !wVend.classList.contains('hidden')){
@@ -22013,6 +22201,7 @@ function guardarPagoCobroInterno(){
       if(!vSel){ alert('Este cliente es del VEND '+vendedorClienteCobro()+'. Elige a nombre de que vendedor queda el cobro (debajo del resumen del pago).'); return; }
       vendCobro=vSel;
       vendCobroNombre=(vSel===VEND.codigo)?VEND.nombre:(nombreVendedorCodigo(vSel)||('VEND '+vSel));
+      asigAlRegistrar={decision:(vSel===VEND.codigo?'oficina':'vendedor'), vendedor:vSel, vendedorCliente:vendedorClienteCobro(), alRegistrar:true};
     }
   }
   var pagoId=esEdicion?pagoEditandoId:('PAGO-'+Date.now());
@@ -22042,6 +22231,7 @@ function guardarPagoCobroInterno(){
     estado:'pendiente',
     fechaReporte:new Date().toLocaleString('es-VE')
   };
+  if(asigAlRegistrar) pago.asignacionVendedor=marcaAsignacion(asigAlRegistrar);
   if(modoRetGuardar){
     pago.modoDescRetencion=modoRetGuardar;
     pago.modoElegidoPor={codigo:VEND.codigo, nombre:VEND.nombre, fecha:new Date().toLocaleString('es-VE')};
@@ -22479,6 +22669,11 @@ function abrirDetallePagoCobro(pagoId, ev){
   if(p.modoDescRetencion===1) html+=fila('Cuadre con retencion', 'Modo 1 (descuento sobre el total de la factura)'+(p.modoElegidoPor?' · elegido al registrar por '+p.modoElegidoPor.nombre:''));
   else if(p.modoDescRetencion===2 && p.modoElegidoPor) html+=fila('Cuadre con retencion', 'Modo 2 (descuento sobre lo pagado en dinero) · elegido al registrar por '+p.modoElegidoPor.nombre);
   if(p.registradoPor && p.registradoPor.codigo!==p.vendedor) html+=fila('Registrado por', 'VEND '+p.registradoPor.codigo+' '+(p.registradoPor.nombre||'')+' (a nombre de VEND '+p.vendedor+')');
+  if(p.asignacionVendedor) html+=fila('Comision asignada', (p.asignacionVendedor.decision==='vendedor'?'Pasado de VEND '+(p.asignacionVendedor.desde||'')+' a VEND '+p.asignacionVendedor.vendedor:'Se queda en VEND '+p.asignacionVendedor.vendedor)+((p.asignacionVendedor.por&&!p.asignacionVendedor.alRegistrar)?' · por '+p.asignacionVendedor.por.nombre+' el '+(p.asignacionVendedor.fecha||''):(p.asignacionVendedor.alRegistrar?' · elegido al registrar':'')));
+  if(puedeAprobarPagosCobranza() && pagoAsignacionPendiente(p)){
+    var vcD=vendedorClienteDePago(p);
+    html+='<div class="dsp-scope" style="background:#FFF8E6;border:1px solid #f0d98a;border-radius:10px;padding:10px 12px;margin:10px 0"><div style="font-size:12px;color:#5c4400;margin-bottom:8px;line-height:1.45">Este cobro esta a nombre de <b>VEND '+escUbic(p.vendedor)+'</b>, pero el cliente es de <b>VEND '+escUbic(vcD)+' '+escUbic(nombreVendedorCodigo(vcD))+'</b>. ¿A nombre de quien queda la comision?</div>'+htmlBotonesAsignacion(p, 'trasAsignarDesdeDetalle')+'</div>';
+  }
   var tbE=tasaBinancePago(p);
   if(tbE){
     html+=fila('Tasa Binance usada', 'Bs '+formatearNumeroConMiles(tbE.valor,2)+' ('+tbDescOrigen(tbE)+')');
@@ -22639,6 +22834,143 @@ var pagoConfirmandoId=null;
 // cual quedaria pendiente (positiva = todavia se debe, negativa = el
 // cliente pago de mas y quedaria como saldo a favor). Se pregunta primero
 // si se desea modificar ese monto o dejarlo tal cual.
+// ═══ Cobros que 01/20 registran a clientes de otro vendedor ═══
+// Si quedo a nombre de 01/20 y el cliente es de otro vendedor, se pregunta
+// si el cobro (y su comision) pasa al vendedor del cliente o se queda en la
+// oficina. La decision queda guardada en pago.asignacionVendedor.
+var VEND_ASIG_OFICINA=['01','20'];
+function vendedorClienteDePago(p){
+  var docs=(p&&p.documentos)||[];
+  for(var i=0;i<docs.length;i++){
+    if(docs[i].vendedor) return docs[i].vendedor;
+    var n=docs[i].numero;
+    var d=CUENTAS_COBRAR.find(function(x){ return x.numero===n && (!p.clienteId || x.clienteId===p.clienteId); });
+    if(d && d.vendedor) return d.vendedor;
+  }
+  var c=CLIENTES_PROFIT.find(function(x){ return x.id===p.clienteId; });
+  return c?(c.vendedor||''):'';
+}
+function pagoAsignacionPendiente(p){
+  if(!p || p.asignacionVendedor || p.estado==='rechazado') return false;
+  if(VEND_ASIG_OFICINA.indexOf(p.vendedor)<0) return false;
+  var vc=vendedorClienteDePago(p);
+  return !!vc && vc!==p.vendedor && vc!=='00';
+}
+function pagoEnComisionGuardada(pagoId){
+  for(var i=0;i<COMISIONES_REGISTROS.length;i++){
+    var det=COMISIONES_REGISTROS[i].detallePagos||[];
+    for(var j=0;j<det.length;j++){ if(det[j].id===pagoId) return COMISIONES_REGISTROS[i]; }
+  }
+  return null;
+}
+function marcaAsignacion(extra){
+  var a={por:{codigo:VEND.codigo, nombre:VEND.nombre}, fecha:new Date().toLocaleString('es-VE'), fechaISO:new Date().toISOString()};
+  for(var k in extra) a[k]=extra[k];
+  return a;
+}
+// Mueve el pago del documento del vendedor "origen" al de "destino" (o, si
+// destino===origen, solo deja la decision de que se queda en la oficina).
+// Todo en una transaccion: nunca queda duplicado ni perdido.
+function asignarVendedorPagoCobro(pagoId, origen, destino, cb){
+  if(!puedeAprobarPagosCobranza()){ toast('Solo 01 y 20 pueden asignar cobros'); return; }
+  var rc=pagoEnComisionGuardada(pagoId);
+  if(rc && destino!==origen){ toast('Este cobro ya esta en el reporte de comision de VEND '+rc.vendedorId+'. Elimina o edita ese reporte primero.'); if(cb) cb(false); return; }
+  var refO=db.collection('vendedores').doc(origen), refD=db.collection('vendedores').doc(destino);
+  var ahora=new Date().toISOString();
+  db.runTransaction(function(t){
+    return Promise.all([t.get(refO), destino===origen?Promise.resolve(null):t.get(refD)]).then(function(ds){
+      var po=[]; try{ po=JSON.parse((ds[0].exists&&ds[0].data().pagosCobranza)||'[]'); }catch(e){ throw errorCobroNegocio('No se pudo leer los cobros de VEND '+origen); }
+      var idx=-1; for(var i=0;i<po.length;i++){ if(po[i].id===pagoId){ idx=i; break; } }
+      if(idx<0) throw errorCobroNegocio('Este cobro ya no esta a nombre de VEND '+origen+'. Recarga la lista.');
+      var p=po[idx];
+      if(p.asignacionVendedor) throw errorCobroNegocio('Este cobro ya fue asignado por '+((p.asignacionVendedor.por&&p.asignacionVendedor.por.nombre)||'otro usuario'));
+      if(destino===origen){
+        p.asignacionVendedor=marcaAsignacion({decision:'oficina', vendedor:origen, vendedorCliente:vendedorClienteDePago(p)});
+        t.set(refO, {pagosCobranza:JSON.stringify(po), ultimaActualizacion:ahora}, {merge:true});
+        return p;
+      }
+      var pd=[]; try{ pd=JSON.parse((ds[1].exists&&ds[1].data().pagosCobranza)||'[]'); }catch(e){ throw errorCobroNegocio('No se pudo leer los cobros de VEND '+destino); }
+      if(pd.some(function(x){ return x.id===pagoId; })) throw errorCobroNegocio('Ese cobro ya aparece en VEND '+destino+'. Recarga la lista.');
+      po.splice(idx,1);
+      if(!p.registradoPor) p.registradoPor={codigo:origen, nombre:p.vendedorNombre||''};
+      p.vendedorAnterior=origen;
+      p.vendedor=destino;
+      p.vendedorNombre=nombreVendedorCodigo(destino)||('VEND '+destino);
+      p.asignacionVendedor=marcaAsignacion({decision:'vendedor', vendedor:destino, desde:origen});
+      pd.push(p);
+      t.set(refO, {pagosCobranza:JSON.stringify(po), ultimaActualizacion:ahora}, {merge:true});
+      t.set(refD, {pagosCobranza:JSON.stringify(pd), ultimaActualizacion:ahora}, {merge:true});
+      return p;
+    });
+  }).then(function(p){
+    toast(destino===origen?'El cobro queda a nombre de VEND '+origen:'Cobro asignado a VEND '+destino+' '+(p.vendedorNombre||''));
+    if(cb) cb(true, p);
+  }).catch(function(e){
+    avisarErrorCobro(e, 'asignar el cobro');
+    if(cb) cb(false, e);
+  });
+}
+function opcionesAsignacionHtml(p){
+  var vc=vendedorClienteDePago(p);
+  return '<option value="">Selecciona...</option>'+
+    '<option value="'+vc+'">Pasar a VEND '+vc+' '+escUbic(nombreVendedorCodigo(vc))+' (vendedor del cliente)</option>'+
+    '<option value="'+p.vendedor+'">Dejar en VEND '+p.vendedor+' '+escUbic(nombreVendedorCodigo(p.vendedor)||'')+'</option>';
+}
+// Botones usados en el detalle del cobro y en Comisiones
+function htmlBotonesAsignacion(p, alTerminar){
+  var vc=vendedorClienteDePago(p), fin=alTerminar||'';
+  return '<div class="dsp-btnrow">'+
+    '<button class="dsp-btn pri" onclick="asignarVendedorPagoCobro(\''+p.id+'\',\''+p.vendedor+'\',\''+vc+'\','+(fin||'null')+')">Pasar a VEND '+vc+' '+escUbic(nombreVendedorCodigo(vc))+'</button>'+
+    '<button class="dsp-btn" onclick="asignarVendedorPagoCobro(\''+p.id+'\',\''+p.vendedor+'\',\''+p.vendedor+'\','+(fin||'null')+')">Dejar en VEND '+p.vendedor+'</button>'+
+  '</div>';
+}
+function trasAsignarDesdeDetalle(ok){
+  if(!ok) return;
+  cerrarModal('mDetallePagoCobro');
+  recargarVistasCobrosAdmin();
+}
+function trasAsignarDesdeComisiones(ok){
+  if(!ok) return;
+  calcularComisiones();
+}
+function htmlPendientesAsignacionComisiones(lista){
+  if(!lista || !lista.length) return '';
+  var h='<div class="dsp-scope"><div class="dsp-card" style="border:1.5px solid var(--ambar);margin-bottom:12px">'+
+    '<div class="dsp-head" style="margin-bottom:8px"><div><div class="dsp-title">Cobros por asignar ('+lista.length+')</div>'+
+    '<div class="dsp-sub">Los registro 01 o 20 a su nombre, pero el cliente es de otro vendedor. Elige si la comision pasa al vendedor del cliente o se queda en la oficina. Mientras no decidas, se cuentan a nombre de quien lo registro.</div></div></div>';
+  lista.forEach(function(p){
+    var vc=vendedorClienteDePago(p);
+    h+='<div class="dsp-ped" style="grid-template-columns:minmax(0,1fr) auto">'+
+      '<div><div class="dsp-nm">'+escUbic((p.clienteId||'')+' · '+(p.clienteNombre||''))+'</div>'+
+      '<div class="dsp-meta">A nombre de VEND '+escUbic(p.vendedor)+' · cliente de VEND '+escUbic(vc)+' '+escUbic(nombreVendedorCodigo(vc))+' · '+escUbic(p.fecha||'')+'</div>'+
+      '<div style="margin-top:8px">'+htmlBotonesAsignacion(p, 'trasAsignarDesdeComisiones')+'</div></div>'+
+      '<div class="dsp-side"><div class="dsp-nm">$'+formatearNumeroConMiles(p.montoUSD||0,2)+'</div></div></div>';
+  });
+  return h+'</div></div>';
+}
+// En el modal de confirmar pago
+var CONF_ASIG=null;
+function prepararAsignacionConfirmar(pago){
+  var w=document.getElementById('confirmarPagoAsigWrap');
+  if(!w) return;
+  if(puedeAprobarPagosCobranza() && pagoAsignacionPendiente(pago)){
+    var vc=vendedorClienteDePago(pago);
+    document.getElementById('confirmarPagoAsigTxt').innerHTML='Este cobro quedo a nombre de <b>VEND '+escUbic(pago.vendedor)+'</b>, pero el cliente es de <b>VEND '+escUbic(vc)+' '+escUbic(nombreVendedorCodigo(vc))+'</b>. ¿A nombre de quien queda la comision?';
+    document.getElementById('confirmarPagoAsigSel').innerHTML=opcionesAsignacionHtml(pago);
+    w.classList.remove('hidden');
+  } else w.classList.add('hidden');
+}
+// null = no aplica, false = falta elegir, string = vendedor elegido
+function leerAsignacionConfirmar(pago){
+  CONF_ASIG=null;
+  var w=document.getElementById('confirmarPagoAsigWrap');
+  if(!w || w.classList.contains('hidden')) return null;
+  var v=document.getElementById('confirmarPagoAsigSel').value;
+  if(!v){ toast('Elige a nombre de que vendedor queda el cobro'); return false; }
+  CONF_ASIG={pagoId:pago.id, origen:pago.vendedor, destino:v};
+  return v;
+}
+
 function abrirConfirmarPago(pagoId){
   var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
   if(!pago){ toast('Pago no encontrado'); return; }
@@ -22668,6 +23000,7 @@ function abrirConfirmarPago(pagoId){
       avisoM1.classList.remove('hidden');
     } else { avisoM1.innerHTML=''; avisoM1.classList.add('hidden'); }
   }
+  prepararAsignacionConfirmar(pago);
   document.getElementById('confirmarPagoSaldoPendiente').value=diferencia.toFixed(2);
   document.getElementById('confirmarPagoObservacion').value='';
   document.getElementById('confirmarPagoPreguntaWrap').classList.remove('hidden');
@@ -22704,6 +23037,7 @@ function confirmarPagoComoModo1(){
   if(pago.estado!=='pendiente'){ cerrarModal('mConfirmarPago'); toast('Este pago ya no esta pendiente (estado: '+pago.estado+')'); return; }
   var d=detectarCuadreModo1(pago);
   if(!d){ toast('Este pago ya no coincide con el Modo 1'); return; }
+  if(leerAsignacionConfirmar(pago)===false) return;
   // Con el Modo 1 los documentos quedan saldados: retencion + dinero + descuento = total.
   // Los cambios se aplican dentro de la transaccion (no en la copia local),
   // para que si falla la conexion el pago no quede a medio modificar.
@@ -22727,6 +23061,7 @@ function confirmarPagoSinModificar(){
   var pago=PAGOS_COBRANZA.find(function(x){return x.id===pagoConfirmandoId;});
   if(!pago){ cerrarModal('mConfirmarPago'); return; }
   var diferencia=Math.round((pago.montoEsperado-pago.montoUSD)*100)/100;
+  if(leerAsignacionConfirmar(pago)===false) return;
   cerrarModal('mConfirmarPago');
   confirmarPagoCobranza(pago.id, diferencia, null);
 }
@@ -22739,6 +23074,7 @@ function ejecutarConfirmarPago(){
   if(isNaN(saldoPendienteDeseado)) saldoPendienteDeseado=0;
   var observacion=document.getElementById('confirmarPagoObservacion').value.trim();
   if(!observacion){ toast('Indica una observacion explicando el ajuste'); return; }
+  if(leerAsignacionConfirmar(pago)===false) return;
   cerrarModal('mConfirmarPago');
   confirmarPagoCobranza(pago.id, saldoPendienteDeseado, observacion);
 }
@@ -22746,6 +23082,8 @@ function ejecutarConfirmarPago(){
 function confirmarPagoCobranza(pagoId, saldoPendienteDeseado, observacionAjuste, camposExtra){
   var pagoLocal=PAGOS_COBRANZA.find(function(x){return x.id===pagoId;});
   if(!pagoLocal){ toast('Pago no encontrado'); return; }
+  var asig=(CONF_ASIG && CONF_ASIG.pagoId===pagoId)?CONF_ASIG:null;
+  CONF_ASIG=null;
   // Se trabaja sobre el pago y los saldos FRESCOS de Firebase, en una sola
   // transaccion: si otro administrador ya lo confirmo o rechazo, no se
   // aplica dos veces; y no se pisan abonos de otros pagos.
@@ -22758,10 +23096,15 @@ function confirmarPagoCobranza(pagoId, saldoPendienteDeseado, observacionAjuste,
     pago.fechaConfirmacion=new Date().toLocaleString('es-VE');
     pago.saldoPendienteAjustado=saldoPendienteDeseado;
     if(observacionAjuste) pago.observacionAjuste=observacionAjuste;
+    if(asig && asig.destino===pago.vendedor && !pago.asignacionVendedor) pago.asignacionVendedor=marcaAsignacion({decision:'oficina', vendedor:pago.vendedor, vendedorCliente:vendedorClienteDePago(pago)});
     aplicarPagoADocumentosCxC(pago, saldoPendienteDeseado);
     return pago;
   }).then(function(){
     toast('Pago confirmado');
+    if(asig && asig.destino!==asig.origen){
+      asignarVendedorPagoCobro(pagoId, asig.origen, asig.destino, function(){ recargarVistasCobrosAdmin(); });
+      return;
+    }
     recargarVistasCobrosAdmin();
   }).catch(function(e){
     avisarErrorCobro(e, 'confirmar el pago');
@@ -23993,7 +24336,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-04-1030';
+var APP_VERSION='2026-12-11-1300';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
