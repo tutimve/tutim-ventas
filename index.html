@@ -272,6 +272,10 @@ input[type=file]:hover{border-color:var(--azul-m)}
 .dsp-scope .dsp-ped{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px 12px;padding:11px 10px 11px 12px;border-bottom:1px solid #eceff8;align-items:start}
 .dsp-scope .dsp-ped:last-child{border-bottom:none}
 .dsp-scope .dsp-ped>input[type=checkbox]{width:18px;height:18px;padding:0;margin:2px 0 0;accent-color:var(--azul)}
+.dsp-scope .dsp-ped.nochk{grid-template-columns:minmax(0,1fr) auto}
+.dsp-scope .rp-row.chk{grid-template-columns:22px 54px minmax(0,1fr) auto}
+.dsp-scope .rp-row>input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--azul)}
+.dsp-scope .rp-tot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:700;color:var(--azul);background:var(--azul-c);border-radius:10px;padding:10px 12px;margin-top:14px}
 .dsp-scope .dsp-nm{font-size:13px;font-weight:700;color:#1a1a18;line-height:1.3}
 .dsp-scope .dsp-meta{font-size:12px;color:#666;margin-top:2px;line-height:1.4}
 .dsp-scope .dsp-items{font-size:12px;color:#8a8a8a;margin-top:2px;line-height:1.4}
@@ -291,6 +295,8 @@ input[type=file]:hover{border-color:var(--azul-m)}
   .dsp-scope .dsp-btnrow .dsp-btn{flex:1 1 140px}
   .dsp-scope .dsp-head .dsp-btnrow{width:100%}
   .dsp-scope .dsp-ped{grid-template-columns:22px minmax(0,1fr)}
+  .dsp-scope .dsp-ped.nochk{grid-template-columns:minmax(0,1fr)}
+  .dsp-scope .dsp-ped.nochk .dsp-side{grid-column:1}
   .dsp-scope .dsp-side{grid-column:2;flex-direction:row;justify-content:space-between;align-items:center;text-align:left}
 }
 
@@ -1478,7 +1484,7 @@ input[type=file]:hover{border-color:var(--azul-m)}
         <div class="dsp-head">
           <div>
             <div class="dsp-title">Despacho de pedidos</div>
-            <div class="dsp-sub">Filtra los pedidos, escribe los <strong>bultos</strong> de cada uno, genera el reporte por Estado y Ciudad y marca como <strong>Despachados</strong>.</div>
+            <div class="dsp-sub">Filtra los pedidos, escribe los <strong>bultos</strong> de cada uno y genera el reporte por Estado y Ciudad. Los pedidos se marcan como <strong>Despachados</strong> desde el reporte.</div>
           </div>
           <div class="dsp-btnrow">
             <button class="dsp-btn" onclick="despCargar(true)">↻ Actualizar</button>
@@ -1533,20 +1539,14 @@ input[type=file]:hover{border-color:var(--azul-m)}
             <div class="dsp-grp-t">1 · Bultos</div>
             <div class="dsp-btnrow">
               <button class="dsp-btn pri" onclick="despGuardarBultos()" id="despBtnGuardar">Guardar bultos</button>
-              <button class="dsp-btn" onclick="despSelTodosConBulto()">Seleccionar con bultos</button>
-              <button class="dsp-btn" onclick="despQuitarSel()">Quitar seleccion</button>
             </div>
           </div>
           <div class="dsp-grp">
-            <div class="dsp-grp-t">2 · Reportes</div>
+            <div class="dsp-grp-t">2 · Reportes y despacho</div>
             <div class="dsp-btnrow">
               <button class="dsp-btn" onclick="despReporte()">Reporte por Estado y Ciudad</button>
               <button class="dsp-btn" onclick="despAbrirGuardados()">📄 Guardados</button>
             </div>
-          </div>
-          <div class="dsp-grp">
-            <div class="dsp-grp-t">3 · Despacho</div>
-            <button class="dsp-btn ok block" onclick="despDespachar()" id="despBtnDespachar">Marcar despachados</button>
           </div>
         </div>
 
@@ -1591,6 +1591,8 @@ input[type=file]:hover{border-color:var(--azul-m)}
           <button class="btn btn-s btn-sm" onclick="descargarPDFComisiones()">PDF</button>
         </div>
       </div>
+
+      <div id="supClientesWrap" class="dsp-scope" style="margin-bottom:14px"></div>
 
       <div class="card">
         <div class="card-title">Reportes guardados</div>
@@ -2561,10 +2563,11 @@ input[type=file]:hover{border-color:var(--azul-m)}
     <div id="taInfo" class="dsp-note"></div>
     <div class="dsp-f" style="margin-bottom:12px"><label>Transporte</label><select id="taSel"></select></div>
     <label id="taCascadaWrap" class="dsp-check" style="display:none;align-items:flex-start;height:auto;margin-bottom:12px;line-height:1.4"><input type="checkbox" id="taCascada" checked style="margin-top:2px"><span id="taCascadaTxt"></span></label>
-    <div class="dsp-note" style="margin-bottom:0">¿No esta en la lista? Cierra esto y usa "Transportes".</div>
-    <div class="dsp-mfoot" style="justify-content:flex-end">
-      <button class="dsp-btn" onclick="cerrarModal('mTranspAsignar')">Cancelar</button>
-      <button class="dsp-btn pri" onclick="taGuardar()">Guardar</button>
+    <div class="dsp-note" style="margin-bottom:0">¿No esta en la lista? Cierra esto y usa "Transportes".<br><span id="taQuitarTxt"></span></div>
+    <div class="dsp-mfoot" style="justify-content:space-between">
+      <button class="dsp-btn danger" id="taBtnQuitar" onclick="taQuitar()">Quitar</button>
+      <span class="dsp-btnrow"><button class="dsp-btn" onclick="cerrarModal('mTranspAsignar')">Cancelar</button>
+      <button class="dsp-btn pri" onclick="taGuardar()">Guardar</button></span>
     </div>
   </div>
 </div>
@@ -3651,6 +3654,10 @@ function verDetalleComisionVendedor(id){
     html+='<div style="margin-bottom:8px"><strong>Comision por equipo ('+r.pctSupervisor+'%):</strong> '+montoTxt(r.comisionSupervisorUSD, comisionSupervisorBSComision(r), comisionSupervisorDivisaComision(r))+
       '<div style="font-size:12px;color:#666;margin-top:4px">'+detalleSupervisadosTexto(r, verUSD, verBS, '<br>')+'</div></div>';
   }
+  if(r.supClientes && r.supClientes.length){
+    html+='<div style="margin-bottom:8px"><strong>Supervision por cliente:</strong> '+montoTxt(r.comisionSupClienteUSD||0, r.comisionSupClienteBS||0, r.comisionSupClienteDivisaUSD||0)+
+      '<div style="font-size:12px;color:#666;margin-top:4px">'+escUbic(supClientesTexto(r, verUSD, verBS, '\n')).replace(/\n/g,'<br>')+'</div></div>';
+  }
   html+='<div style="margin-bottom:8px;padding-top:8px;border-top:1px solid var(--borde)"><strong style="font-size:15px;color:var(--verde)">Total: '+montoTxt(r.comisionTotalUSD, r.comisionTotalBS, r.comisionTotalDivisaUSD||0)+'</strong></div>';
   if(r.detallePagos && r.detallePagos.length>0){
     html+='<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--borde)">'+
@@ -4723,11 +4730,12 @@ function renderListasPrecioAdmin(){
     '<div style="font-size:12px;color:#888;margin-top:6px">Al activarlo, cada pedido toma la lista asignada al cliente. Si el vendedor usa otra, el pedido queda pendiente y no se puede bajar hasta que 01 o 20 lo aprueben.</div></div>';
   // Tipo -> lista
   h+='<div class="card"><div class="card-title">Lista por tipo de cliente (Profit)</div>'+
-    '<div style="font-size:12px;color:#888;margin-bottom:8px">Tipos encontrados en la base de clientes cargada de Profit.</div>';
+    '<div style="font-size:12px;color:#888;margin-bottom:8px">Tipos encontrados en la base de clientes cargada de Profit. La lista de cada tipo no viene en el archivo de clientes: se toma del archivo de tipos de cliente de Profit (tipo_cli.dbf, campo "Precio").</div>'+
+    (editable?'<div class="dsp-scope" style="margin-bottom:10px"><div class="dsp-btnrow"><label class="dsp-btn pri" style="cursor:pointer;text-transform:none">Tomar las listas de Profit (tipo_cli.dbf)<input type="file" accept=".dbf,.DBF" style="display:none" onchange="cargarTiposCliProfit(this)"></label></div><div id="lpTiposProfitMsg" class="dsp-note" style="display:none;margin-top:8px"></div></div>':'');
   if(!claves.length) h+='<div style="color:#aaa;font-size:13px">No hay clientes de Profit cargados.</div>';
   claves.forEach(function(t, i){
     h+='<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--borde);font-size:13px">'+
-      '<span><strong>'+(t?escUbic(t):'(sin tipo)')+'</strong> <span style="color:#888">· '+tipos[t]+' cliente(s)</span></span>'+
+      '<span><strong>'+(t?escUbic(t):'(sin tipo)')+'</strong>'+(descTipoCliLP(t)?' '+escUbic(descTipoCliLP(t)):'')+' <span style="color:#888">· '+tipos[t]+' cliente(s)</span></span>'+
       selectLista('lpTipo_'+i, (LISTAS_CFG.tipos||{})[t]||'', 'data-tipo="'+escUbic(t)+'" class="lp-tipo-sel"')+'</div>';
   });
   h+='<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">'+
@@ -4809,6 +4817,51 @@ function guardarListasCfg(mutar, descripcion){
     });
   }).then(function(){ LISTAS_CFG=cfg; return cfg; });
 }
+// Tipos de cliente de Profit (tipo_cli.dbf): TIP_CLI, DES_TIPO, PRECIO_A ("PRECIO 2")
+var LP_TIPOS_PROFIT=null;
+function descTipoCliLP(t){
+  if(LP_TIPOS_PROFIT && LP_TIPOS_PROFIT.desc[t]) return LP_TIPOS_PROFIT.desc[t];
+  return (LISTAS_CFG.tiposDesc||{})[t]||'';
+}
+function cargarTiposCliProfit(input){
+  var f=input.files&&input.files[0]; if(!f) return;
+  var rd=new FileReader();
+  rd.onload=function(){
+    try{
+      parsearDBF(rd.result, null, function(fields, recs){
+        var nombres=fields.map(function(x){ return x.name; });
+        if(nombres.indexOf('TIP_CLI')<0 || nombres.indexOf('PRECIO_A')<0){ alert('Ese archivo no es tipo_cli.dbf (no tiene los campos TIP_CLI y PRECIO_A).'); return; }
+        var lista={}, desc={}, n=0;
+        recs.forEach(function(r){
+          var t=String(r.TIP_CLI||'').trim(); if(!t) return;
+          var m=String(r.PRECIO_A||'').match(/(\d+)/);
+          desc[t]=String(r.DES_TIPO||'').trim();
+          if(m){ lista[t]=parseInt(m[1]); n++; }
+        });
+        LP_TIPOS_PROFIT={lista:lista, desc:desc};
+        renderListasPrecioAdmin();
+        var cambian=[], sinProfit=[];
+        document.querySelectorAll('.lp-tipo-sel').forEach(function(sel){
+          var t=sel.getAttribute('data-tipo');
+          if(lista[t]){
+            if(parseInt((LISTAS_CFG.tipos||{})[t])!==lista[t]) cambian.push(t+' '+(desc[t]||'')+': Precio '+((LISTAS_CFG.tipos||{})[t]||'-')+' → Precio '+lista[t]);
+            sel.value=String(lista[t]);
+            sel.style.outline=(parseInt((LISTAS_CFG.tipos||{})[t])!==lista[t])?'2px solid var(--ambar)':'';
+          } else sinProfit.push(t||'(sin tipo)');
+        });
+        var msg=document.getElementById('lpTiposProfitMsg');
+        if(msg){
+          msg.style.display='block';
+          msg.innerHTML='Se leyeron '+n+' tipos de Profit. '+(cambian.length?'<b>'+cambian.length+' cambian</b> (marcados en amarillo):<br>'+cambian.map(escUbic).join('<br>'):'La configuracion ya coincide con Profit.')+
+            (sinProfit.length?'<br>Sin lista en Profit (quedan como estaban): '+escUbic(sinProfit.join(', ')):'')+
+            '<br><b>Revisa y toca "Guardar configuracion" para aplicarlo.</b>'+(LISTAS_CFG.activo?'':' Recuerda marcar "Activado" arriba: si el control esta apagado, la app no usa estas listas.');
+        }
+      });
+    }catch(e){ console.log(e); alert('No se pudo leer el archivo.'); }
+    input.value='';
+  };
+  rd.readAsArrayBuffer(f);
+}
 function guardarConfigListas(){
   if(!puedeAprobarListas()) return;
   var activo=document.getElementById('lpActivo').checked;
@@ -4822,7 +4875,7 @@ function guardarConfigListas(){
   if(parseInt(LISTAS_CFG.defecto)!==defecto) cambios.push('Lista por defecto -> Precio '+defecto);
   if(parseInt(LISTAS_CFG.nuevos)!==nuevos) cambios.push('Clientes nuevos -> Precio '+nuevos);
   if(!cambios.length){ toast('No hay cambios'); return; }
-  guardarListasCfg(function(c){ c.activo=activo; c.tipos=Object.assign(c.tipos||{}, tipos); c.defecto=defecto; c.nuevos=nuevos; }, cambios.join('; '))
+  guardarListasCfg(function(c){ c.activo=activo; c.tipos=Object.assign(c.tipos||{}, tipos); c.defecto=defecto; c.nuevos=nuevos; if(LP_TIPOS_PROFIT) c.tiposDesc=Object.assign(c.tiposDesc||{}, LP_TIPOS_PROFIT.desc); }, cambios.join('; '))
     .then(function(){ toast('Configuracion guardada'); renderListasPrecioAdmin(); })
     .catch(function(e){ console.log(e); alert('No se pudo guardar (sin conexion). Intenta de nuevo.'); });
 }
@@ -5098,6 +5151,8 @@ function abrirBloqueoDeudaPedido(cli, deuda, detalle){
   clienteBloqueadoPorDeuda=cli;
   deudaBloqueadaMonto=deuda;
   var html='<strong>'+cli.nombre+'</strong> (Cod: '+cli.id+') tiene una deuda pendiente de <strong style="color:var(--rojo)">$'+formatearNumeroConMiles(deuda,2)+'</strong>, superior al limite de <strong>$'+formatearNumeroConMiles(LIMITE_DEUDA_PEDIDOS,2)+'</strong> permitido para crear pedidos nuevos.';
+  // Los documentos en 0 se guardan (sirven para el cruce), pero no se muestran
+  detalle=(detalle||[]).filter(function(d){ return Math.abs(d.saldo||0)>0.009; });
   if(detalle && detalle.length>0){
     html+='<div style="margin-top:10px;font-size:12px;color:#666"><strong>Detalle de la deuda:</strong>'+
       detalle.map(function(d){
@@ -12331,6 +12386,7 @@ var DESP={peds:[], dirty:{}, sel:{}};
 // Prioridad al resolver el transporte de un pedido: cliente > ciudad > estado.
 var TRANSP={lista:[], asig:{estados:{}, ciudades:{}, clientes:{}}, cargado:false};
 var TA={nivel:'', clave:'', etiqueta:''};
+var TR_NO='__no';   // "sin transporte" explicito: no hereda del nivel superior
 function despPuede(){ return !!VEND && (VEND.codigo==='00'||VEND.codigo==='01'||VEND.codigo==='20'); }
 function despKey(p){ return String(p.vendedor||'')+'|'+String(p.id); }
 function despISO(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -12390,7 +12446,7 @@ function despTransporteDe(p, u){
   if(cid && A.clientes[cid]){ tid=A.clientes[cid]; nivel='cliente'; }
   else if(A.ciudades[u.estado+'|'+u.ciudad]){ tid=A.ciudades[u.estado+'|'+u.ciudad]; nivel='ciudad'; }
   else if(A.estados[u.estado]){ tid=A.estados[u.estado]; nivel='estado'; }
-  if(!tid) return null;
+  if(!tid || tid===TR_NO) return null;
   for(var i=0;i<TRANSP.lista.length;i++){ if(TRANSP.lista[i].id===tid) return {id:tid, nombre:TRANSP.lista[i].nombre, nivel:nivel}; }
   return null;
 }
@@ -12536,8 +12592,8 @@ function despRender(){
     }
     if(it.ciu!==ciuAct){
       ciuAct=it.ciu;
-      var kC=it.est+'|'+it.ciu, idC=TRANSP.asig.ciudades[kC], nomC=idC?despNombreTransp(idC):'', hered=false;
-      if(!nomC && nomE){ nomC=nomE; hered=true; }
+      var kC=it.est+'|'+it.ciu, idC=TRANSP.asig.ciudades[kC], nomC=(idC&&idC!==TR_NO)?despNombreTransp(idC):'', hered=false;
+      if(!nomC && nomE && idC!==TR_NO){ nomC=nomE; hered=true; }
       html+='<div class="dsp-ciudad"><div><div class="nm">'+escUbic(it.ciu)+'</div><div class="mt">'+despTxtStats(despStats(porC[kC]),'#b26a00')+'</div></div>'+
         (it.est!==UBIC_SIN?despBtnTransp('ciudad',kC,'Ciudad '+it.ciu+' ('+it.est+')',nomC,hered,false):'')+'</div>';
     }
@@ -12577,8 +12633,7 @@ function despFila(p, prodPorId, tr){
     lineaTr='<div class="dsp-trline">'+(tr?'🚚 '+escUbic(tr.nombre)+' <span style="color:#888">(por '+nivTxt+')</span>':'<span style="color:#b26a00">🚚 Sin transporte</span>')+
       ' <a href="#" data-n="cliente" data-c="'+escUbic(cid)+'" data-e="'+escUbic('Cliente '+((p.cliente&&p.cliente.nombre)||'')+' ('+cid+')')+'" onclick="despAbrirAsignar(this);return false">'+(TRANSP.asig.clientes[cid]?'cambiar':'asignar')+' a este cliente</a></div>';
   }
-  return '<div class="dsp-ped">'+
-      '<input type="checkbox" data-k="'+ka+'" '+(DESP.sel[k]&&!esDesp?'checked':'')+(esDesp?' disabled':'')+' onchange="despToggleSel(this)">'+
+  return '<div class="dsp-ped nochk">'+
       '<div style="min-width:0">'+
         '<div class="dsp-nm">'+escUbic((p.cliente&&p.cliente.nombre)||'')+'</div>'+
         '<div class="dsp-meta">Cod '+escUbic(cid)+' · VEND '+escUbic(p.vendedor||'')+' · Pedido: '+(p.bultos||0)+' btos · <strong>$'+formatearNumeroConMiles(p.monto||0,2)+'</strong></div>'+
@@ -12626,7 +12681,7 @@ function despActualizarBarra(lista){
     '<div class="dsp-stat"><div class="n">'+desp+'</div><div class="l">Despachados</div></div>'+
     (nDirty?'<div class="dsp-stat warn"><div class="n">'+nDirty+'</div><div class="l">Sin guardar</div></div>':'');
   var bg=document.getElementById('despBtnGuardar'); if(bg) bg.textContent='Guardar bultos'+(nDirty?' ('+nDirty+')':'');
-  var bd=document.getElementById('despBtnDespachar'); if(bd) bd.textContent='Marcar despachados'+(nSel?' ('+nSel+')':'');
+
 }
 // Aplica cambios a los pedidos en el documento de su vendedor. changes:
 // [{p:pedido, set:{campo:valor}, del:[campos]}]. Lee cada documento justo
@@ -12747,12 +12802,12 @@ function despUbicCliente(cli){
   return {estado:u.estado||UBIC_SIN, ciudad:u.ciudad||(u.estado?'(Sin ciudad)':UBIC_SIN)};
 }
 function despStats(arr){
-  var b=0, sin=0;
-  arr.forEach(function(it){ var q=despBultosCant(it.p); b+=q; if(!q) sin++; });
-  return {pedidos:arr.length, bultos:b, sin:sin};
+  var b=0, sin=0, m=0;
+  arr.forEach(function(it){ var q=despBultosCant(it.p); b+=q; if(!q) sin++; m+=(it.p.monto||0); });
+  return {pedidos:arr.length, bultos:b, sin:sin, monto:m};
 }
 function despTxtStats(st, colorSin){
-  return st.pedidos+' pedido'+(st.pedidos!==1?'s':'')+' · <strong>'+st.bultos+' bulto'+(st.bultos!==1?'s':'')+'</strong>'+
+  return st.pedidos+' pedido'+(st.pedidos!==1?'s':'')+' · <strong>'+st.bultos+' bulto'+(st.bultos!==1?'s':'')+'</strong> · $'+formatearNumeroConMiles(st.monto||0,2)+
     (st.sin?' · <span style="color:'+colorSin+'">'+st.sin+' sin bultos cargados</span>':'');
 }
 function despBtnTransp(nivel, clave, etiqueta, nombre, heredado, sobreAzul){
@@ -12779,7 +12834,8 @@ function despAbrirAsignar(el){
   document.getElementById('taInfo').innerHTML='<strong>'+escUbic(etiqueta)+'</strong><br>Si lo dejas sin asignar se usa el del nivel superior (cliente → ciudad → estado).';
   var mapaNivel={estado:'estados',ciudad:'ciudades',cliente:'clientes'}[nivel];
   var actual=TRANSP.asig[mapaNivel][clave]||'';
-  var h='<option value="">— Sin asignar —</option>';
+  if(actual===TR_NO) actual='';
+  var h='<option value="">— Sin asignar (usa el del nivel superior) —</option>';
   TRANSP.lista.slice().sort(function(a,b){ return a.nombre.localeCompare(b.nombre,'es'); }).forEach(function(t){ h+='<option value="'+escUbic(t.id)+'"'+(t.id===actual?' selected':'')+'>'+escUbic(t.nombre)+'</option>'; });
   document.getElementById('taSel').innerHTML=h;
   var wrap=document.getElementById('taCascadaWrap');
@@ -12794,6 +12850,10 @@ function despAbrirAsignar(el){
     document.getElementById('taCascada').checked=true;
     wrap.style.display='flex';
   }
+  var bq=document.getElementById('taBtnQuitar');
+  if(bq) bq.textContent={estado:'Quitar en todo el estado', ciudad:'Quitar en toda la ciudad', cliente:'Quitar a este cliente'}[nivel];
+  var nq=document.getElementById('taQuitarTxt');
+  if(nq) nq.textContent={estado:'"Quitar" deja sin transporte al estado y a todas sus ciudades y clientes.', ciudad:'"Quitar" deja sin transporte a esta ciudad y a todos sus clientes, aunque el estado tenga uno. Las demas ciudades no cambian.', cliente:'"Quitar" deja sin transporte solo a este cliente, aunque su ciudad o estado tengan uno.'}[nivel];
   document.getElementById('mTranspAsignar').classList.add('open');
 }
 function taGuardar(){
@@ -12817,6 +12877,32 @@ function taGuardar(){
     cerrarModal('mTranspAsignar'); despRender();
     if(document.getElementById('mDespReporte').classList.contains('open') && DESPREP.modo==='vivo') despReporteRefrescar();
     toast(v?('Transporte asignado: '+despNombreTransp(v)+(casc?' (a todo el nivel)':'')):'Asignacion quitada');
+  });
+}
+// Quita el transporte: estado = todo el estado; ciudad = toda esa ciudad
+// (aunque el estado tenga uno); cliente = solo ese cliente.
+function taQuitar(){
+  var mapa=mapaClientesUbic(), A=TRANSP.asig, n=TA.nivel, k=TA.clave;
+  if(!confirm({estado:'Quitar el transporte de todo el estado '+k+' (incluye sus ciudades y clientes)?', ciudad:'Quitar el transporte de toda la ciudad '+(k.split('|')[1]||k)+' (incluye sus clientes)?', cliente:'Quitar el transporte de este cliente?'}[n])) return;
+  function enNivel(cid){ var u=despUbicCliente(mapa[cid]||{id:cid}); return n==='estado'?(u.estado===k):((u.estado+'|'+u.ciudad)===k); }
+  if(n==='estado'){
+    delete A.estados[k];
+    Object.keys(A.ciudades).forEach(function(c){ if(c.indexOf(k+'|')===0) delete A.ciudades[c]; });
+    Object.keys(A.clientes).forEach(function(cid){ if(enNivel(cid)) delete A.clientes[cid]; });
+  } else if(n==='ciudad'){
+    Object.keys(A.clientes).forEach(function(cid){ if(enNivel(cid)) delete A.clientes[cid]; });
+    var est=k.split('|')[0];
+    if(A.estados[est]) A.ciudades[k]=TR_NO; else delete A.ciudades[k];
+  } else if(n==='cliente'){
+    var cli=mapa[k]||{id:k}, u=despUbicCliente(cli);
+    var heredaria=A.ciudades[u.estado+'|'+u.ciudad]?(A.ciudades[u.estado+'|'+u.ciudad]!==TR_NO):!!A.estados[u.estado];
+    if(heredaria) A.clientes[k]=TR_NO; else delete A.clientes[k];
+  }
+  despGuardarTransportes(function(ok){
+    if(!ok) return;
+    cerrarModal('mTranspAsignar'); despRender();
+    if(document.getElementById('mDespReporte').classList.contains('open') && DESPREP.modo==='vivo') despReporteRefrescar();
+    toast('Transporte quitado');
   });
 }
 // ═══ Reporte de bultos por Estado y Ciudad (vivo o guardado) ═══
@@ -12871,7 +12957,8 @@ function despArmarReporte(rows){
 }
 function despTxtBultos(n){ return n+' bulto'+(n!==1?'s':''); }
 // modo 'pantalla' (modal) o 'imprimir' (blanco y negro, para papel)
-function despHtmlReportePantalla(R, meta){
+function despHtmlReportePantalla(R, meta, opt){
+  opt=opt||{};
   var fmtF=function(v){ var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(v||''); return m?(m[3]+'/'+m[2]+'/'+m[1]):v; };
   var h='<div class="rp-meta">'+
     '<div><b>Periodo</b>'+escUbic(fmtF(meta.desde)||'inicio')+' al '+escUbic(fmtF(meta.hasta)||'hoy')+'</div>'+
@@ -12885,19 +12972,22 @@ function despHtmlReportePantalla(R, meta){
     '<div class="dsp-stat"><div class="n">$'+formatearNumeroConMiles(R.tot.monto,2)+'</div><div class="l">Monto</div></div></div>';
   var nT=Object.keys(R.porTransp).sort(despOrdenTransp);
   h+='<div class="rp-box"><div class="dsp-grp-t" style="margin-bottom:4px">Resumen por transporte</div>'+
-    nT.map(function(n){ var x=R.porTransp[n]; return '<div class="rp-trow"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong></span></div>'; }).join('')+'</div>';
+    nT.map(function(n){ var x=R.porTransp[n]; return '<div class="rp-trow"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+'</span></div>'; }).join('')+
+    (nT.length>1?'<div class="rp-trow" style="font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>':'')+'</div>';
   R.estados.forEach(function(E){
     h+='<div class="dsp-estado" style="margin-top:14px"><div><div class="nm">'+escUbic(E.nombre)+'</div><div class="mt">'+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+'</div></div></div>';
     E.lstCiudades.forEach(function(C){
-      h+='<div class="dsp-ciudad"><div><div class="nm">'+escUbic(C.nombre)+'</div><div class="mt">'+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong></div></div></div>';
+      h+='<div class="dsp-ciudad"><div><div class="nm">'+escUbic(C.nombre)+'</div><div class="mt">'+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+'</div></div></div>';
       C.rows.forEach(function(r){
-        h+='<div class="rp-row">'+
+        var chk=opt.chk?(r.desp?'<input type="checkbox" disabled>':'<input type="checkbox" data-k="'+escUbic(r.k)+'" '+(DESPREP.sel&&DESPREP.sel[r.k]?'checked':'')+' onchange="despRepToggle(this)">'):'';
+        h+='<div class="rp-row'+(opt.chk?' chk':'')+'">'+chk+
           '<div class="rp-qty"><b>'+r.qty+'</b><small>bulto'+(r.qty!==1?'s':'')+'</small></div>'+
           '<div style="min-width:0"><div class="dsp-nm">'+escUbic(r.cnom)+'</div><div class="dsp-meta">Cod '+escUbic(r.cid)+' · VEND '+escUbic(r.vend)+' · 🚚 '+escUbic(r.transp)+'</div></div>'+
           '<div class="rp-r"><span>'+escUbic(r.fecha)+'</span><span class="mon">$'+formatearNumeroConMiles(r.monto,2)+'</span>'+(r.desp?'<span class="dsp-badge ok">Despachado</span>':'<span class="dsp-badge pen">Pendiente</span>')+'</div></div>';
       });
     });
   });
+  h+='<div class="rp-tot"><span>TOTAL</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>';
   return h;
 }
 function despHtmlReporte(R, meta, modo){
@@ -12914,11 +13004,12 @@ function despHtmlReporte(R, meta, modo){
   h+='<div style="font-size:13px;font-weight:700;margin-bottom:8px">TOTAL: '+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</div>';
   var nT=Object.keys(R.porTransp).sort(despOrdenTransp);
   h+='<div style="border:1px solid '+(imp?'#000':'var(--borde)')+';border-radius:'+(imp?'0':'8px')+';padding:6px 10px;margin-bottom:6px"><div style="font-size:12px;font-weight:700;margin-bottom:3px">Resumen por transporte</div>'+
-    nT.map(function(n){ var x=R.porTransp[n]; return '<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong></span></div>'; }).join('')+'</div>';
+    nT.map(function(n){ var x=R.porTransp[n]; return '<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+'</span></div>'; }).join('')+
+    (nT.length>1?'<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px;border-top:1px solid #000;margin-top:3px;padding-top:3px;font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>':'')+'</div>';
   R.estados.forEach(function(E){
     h+='<div style="'+estHdr+'" class="estado">'+escUbic(E.nombre)+' <span style="font-weight:400">— '+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+'</span></div>';
     E.lstCiudades.forEach(function(C){
-      h+='<div style="'+ciuHdr+'">'+escUbic(C.nombre)+' <span style="font-weight:400;color:'+sub+'">— '+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong></span></div>'+
+      h+='<div style="'+ciuHdr+'">'+escUbic(C.nombre)+' <span style="font-weight:400;color:'+sub+'">— '+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+'</span></div>'+
         '<table style="width:100%;border-collapse:collapse;font-size:11px">';
       C.rows.forEach(function(r){
         h+='<tr style="border-top:1px solid '+brd+'">'+
@@ -12932,6 +13023,7 @@ function despHtmlReporte(R, meta, modo){
       h+='</table>';
     });
   });
+  h+='<div style="border:1.5px solid #000;background:#e6e6e6;font-size:13px;font-weight:700;padding:6px 8px;margin-top:14px;display:flex;justify-content:space-between;gap:8px"><span>TOTAL GENERAL</span><span>'+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>';
   return h;
 }
 function despSelectTranspReporte(){
@@ -12981,9 +13073,57 @@ function despReporteRefrescar(){
   DESPREP.rows=despFilasReporteVivo(); DESPREP.meta=despMetaVivo();
   despMostrarReporte();
 }
+// En un reporte guardado se puede ver todo, solo lo pendiente o solo lo despachado
+function despRowsVisibles(){
+  if(DESPREP.modo!=='guardado') return DESPREP.rows;
+  var v=DESPREP.ver||'todos';
+  return DESPREP.rows.filter(function(r){ return v==='todos' || (v==='pend'?!r.desp:r.desp); });
+}
+function despRepToggle(el){
+  var k=el.getAttribute('data-k'); DESPREP.sel=DESPREP.sel||{};
+  if(el.checked) DESPREP.sel[k]=true; else delete DESPREP.sel[k];
+  despMostrarReporte();
+}
+function despRepSelKeys(){
+  var vis={}; despRowsVisibles().forEach(function(r){ if(!r.desp) vis[r.k]=1; });
+  return Object.keys(DESPREP.sel||{}).filter(function(k){ return vis[k]; });
+}
+function despRepSelPendientes(){ DESPREP.sel={}; despRowsVisibles().forEach(function(r){ if(!r.desp) DESPREP.sel[r.k]=true; }); despMostrarReporte(); }
+function despRepQuitarSel(){ DESPREP.sel={}; despMostrarReporte(); }
+function despRepVer(v){ DESPREP.ver=v; despMostrarReporte(); }
+// Guarda las filas del reporte (transportes cambiados / filas quitadas) y
+// actualiza los totales y el estado en el indice
+function despGuardarSnapshot(cb){
+  var id=DESPREP.id;
+  db.collection('config').doc('despRep_'+id).set({data:JSON.stringify({meta:DESPREP.meta, rows:DESPREP.rows}), actualizado:new Date().toISOString()}).then(function(){
+    var R=despArmarReporte(DESPREP.rows);
+    var nDesp=DESPREP.rows.filter(function(r){ return r.desp; }).length;
+    var est=!DESPREP.rows.length?'pendiente':(nDesp===DESPREP.rows.length?'despachado':(nDesp?'parcial':'pendiente'));
+    despActualizarIndice(function(arr){ var x=arr.find(function(e){ return e.id===id; }); if(x){ x.pedidos=R.tot.rows.length; x.bultos=R.tot.qty; x.monto=Math.round(R.tot.monto*100)/100; if(x.estado!=='despachado' || est!=='despachado') x.estado=est; if(est==='despachado' && !x.fechaDespacho){ x.fechaDespacho=despFmtFechaHora(new Date()); x.despachadoPor=VEND.nombre+' (VEND '+VEND.codigo+')'; } } return arr; }, function(ok){ if(cb) cb(ok); });
+  }).catch(function(){ toast('Error guardando el reporte en Firebase'); if(cb) cb(false); });
+}
+function despRepCambiarTransp(){
+  var keys=despRepSelKeys(); if(!keys.length){ toast('Selecciona los pedidos'); return; }
+  var v=despVal('despRepTrSel');
+  if(v===''){ toast('Elige el transporte'); return; }
+  var nombre=v==='__sin'?DESP_TRANSP_SIN:despNombreTransp(v);
+  if(!confirm('Cambiar el transporte de '+keys.length+' pedido(s) de este reporte a "'+nombre+'"?')) return;
+  DESPREP.rows.forEach(function(r){ if(keys.indexOf(r.k)>=0 && !r.desp){ r.transp=nombre; r.transpId=v==='__sin'?'':v; } });
+  despGuardarSnapshot(function(ok){ if(!ok) return; DESPREP.sel={}; despMostrarReporte(); despRenderGuardados(); toast('Transporte cambiado en '+keys.length+' pedido(s)'); });
+}
+function despRepQuitarFilas(){
+  var keys=despRepSelKeys(); if(!keys.length){ toast('Selecciona los pedidos'); return; }
+  if(!confirm('Quitar '+keys.length+' pedido(s) de este reporte? Siguen pendientes por despachar y podras incluirlos en otro reporte.')) return;
+  DESPREP.rows=DESPREP.rows.filter(function(r){ return keys.indexOf(r.k)<0 || r.desp; });
+  despGuardarSnapshot(function(ok){ if(!ok) return; DESPREP.sel={}; despMostrarReporte(); despRenderGuardados(); toast(keys.length+' pedido(s) quitados del reporte'); });
+}
+function despRepDespacharSel(){
+  var keys=despRepSelKeys(); if(!keys.length){ toast('Selecciona los pedidos que salen'); return; }
+  despDespacharReporte(keys);
+}
 function despMostrarReporte(){
   var vivo=(DESPREP.modo==='vivo');
-  var R=despArmarReporte(DESPREP.rows), meta=DESPREP.meta;
+  var R=despArmarReporte(despRowsVisibles()), meta=DESPREP.meta;
   var entry=DESPREP.id?despEntradaIdx(DESPREP.id):null;
   document.getElementById('despReporteTitulo').textContent=vivo?'Bultos por Estado y Ciudad':(meta.nombre||'Reporte guardado');
   var h='';
@@ -12992,13 +13132,32 @@ function despMostrarReporte(){
     h+='<div class="dsp-banner '+(entry.estado==='despachado'?'ok':(entry.estado==='parcial'?'par':'pen'))+'">'+
       (entry.estado==='despachado'?'<strong>Despachado</strong> el '+escUbic(entry.fechaDespacho||'')+(entry.despachadoPor?' por '+escUbic(entry.despachadoPor):''):(entry.estado==='parcial'?'<strong>Despachado parcialmente</strong>: quedaron pedidos pendientes':'<strong>Pendiente de despacho</strong>'))+'</div>';
   }
-  h+=despHtmlReporte(R,meta,'pantalla');
+  var conChk=!vivo && DESPREP.rows.some(function(r){ return !r.desp; });
+  if(!vivo){
+    var v=DESPREP.ver||'todos', nP=DESPREP.rows.filter(function(r){ return !r.desp; }).length, nD=DESPREP.rows.length-nP;
+    h+='<div class="dsp-chips" style="margin-bottom:10px"><span class="dsp-chiplbl">Ver:</span>'+
+      '<button class="dsp-chip'+(v==='todos'?' on':'')+'" onclick="despRepVer(\'todos\')">Todos ('+DESPREP.rows.length+')</button>'+
+      '<button class="dsp-chip'+(v==='pend'?' on':'')+'" onclick="despRepVer(\'pend\')">Pendientes ('+nP+')</button>'+
+      '<button class="dsp-chip'+(v==='desp'?' on':'')+'" onclick="despRepVer(\'desp\')">Despachados ('+nD+')</button></div>';
+    if(conChk){
+      var nSel=despRepSelKeys().length;
+      var oT='<option value="">Cambiar transporte a...</option><option value="__sin">'+escUbic(DESP_TRANSP_SIN)+'</option>';
+      TRANSP.lista.slice().sort(function(a,b){ return a.nombre.localeCompare(b.nombre,'es'); }).forEach(function(t){ oT+='<option value="'+escUbic(t.id)+'">'+escUbic(t.nombre)+'</option>'; });
+      h+='<div class="rp-box" style="margin-bottom:12px"><div class="dsp-grp-t" style="margin-bottom:6px">Pedidos seleccionados: '+nSel+'</div>'+
+        '<div class="dsp-note" style="margin-bottom:8px">Si solo sale una parte, marca esos pedidos y despachalos; los demas quedan pendientes en este reporte para otro dia. Tambien puedes cambiarles el transporte o sacarlos del reporte.</div>'+
+        '<div class="dsp-btnrow" style="margin-bottom:8px"><button class="dsp-btn sm" onclick="despRepSelPendientes()">Seleccionar pendientes</button><button class="dsp-btn sm" onclick="despRepQuitarSel()">Quitar seleccion</button></div>'+
+        '<div class="dsp-btnrow" style="align-items:flex-end"><button class="dsp-btn ok" onclick="despRepDespacharSel()"'+(nSel?'':' disabled')+'>Despachar seleccionados</button>'+
+        '<div class="dsp-f" style="flex:1;min-width:170px"><select id="despRepTrSel">'+oT+'</select></div><button class="dsp-btn" onclick="despRepCambiarTransp()"'+(nSel?'':' disabled')+'>Cambiar transporte</button>'+
+        '<button class="dsp-btn danger" onclick="despRepQuitarFilas()"'+(nSel?'':' disabled')+'>Quitar del reporte</button></div></div>';
+    }
+  }
+  h+=(R.tot.rows.length||vivo)?despHtmlReportePantalla(R,meta,{chk:conChk}):'<div class="rp-empty">No hay pedidos en esta vista</div>';
   document.getElementById('despReporteContenido').innerHTML=h;
   var prim='', sec='<button class="dsp-btn" onclick="despImprimir()">🖨 Imprimir</button><button class="dsp-btn" onclick="despReporteExcel()">Excel</button>';
-  if(R.tot.rows.length){
+  if(DESPREP.rows.length){
     if(vivo) prim='<button class="dsp-btn pri" onclick="despGuardarReporte(false)">Guardar reporte</button><button class="dsp-btn ok" onclick="despGuardarReporte(true)">Guardar y marcar despachado</button>';
     else {
-      if(entry && entry.estado!=='despachado') prim='<button class="dsp-btn ok" onclick="despDespacharReporte()">Marcar todo como despachado</button>';
+      if(entry && entry.estado!=='despachado' && DESPREP.rows.some(function(r){ return !r.desp; })) prim='<button class="dsp-btn ok" onclick="despDespacharReporte()">Marcar todo como despachado</button>';
       sec+='<button class="dsp-btn danger" onclick="despEliminarReporte(DESPREP.id)">Eliminar</button>';
     }
   }
@@ -13008,10 +13167,11 @@ function despMostrarReporte(){
 }
 // ── Impresion (mismo formato, en blanco y negro) ──
 function despImprimir(){
-  var R=despArmarReporte(DESPREP.rows);
+  var R=despArmarReporte(despRowsVisibles());
   if(!R.tot.rows.length){ toast('No hay datos para imprimir'); return; }
   var meta=Object.assign({}, DESPREP.meta);
   if(!meta.nombre) meta.nombre='Reporte de despacho';
+  if(DESPREP.modo==='guardado' && (DESPREP.ver||'todos')!=='todos') meta.filtro=(meta.filtro?meta.filtro+' · ':'')+(DESPREP.ver==='pend'?'Solo pendientes':'Solo despachados');
   var body=despHtmlReporte(R,meta,'imprimir');
   var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+escUbic(meta.nombre)+'</title><style>'+
     'body{font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#000;margin:14px}h1{font-size:16px;margin:0 0 4px}'+
@@ -13032,7 +13192,7 @@ function despImprimir(){
   }
 }
 function despReporteExcel(){
-  var R=despArmarReporte(DESPREP.rows), meta=DESPREP.meta;
+  var R=despArmarReporte(despRowsVisibles()), meta=DESPREP.meta;
   if(!R.tot.rows.length){ toast('No hay datos para exportar'); return; }
   var per='Periodo: '+(meta.desde||'inicio')+' al '+(meta.hasta||'hoy')+' — '+(meta.filtro||'')+' — Transporte: '+(meta.transpFiltro||'Todos');
   var resumen=[[meta.nombre||'Despacho - Bultos por Estado y Ciudad'],[per],[],['Estado','Ciudad','Pedidos','Bultos','Transporte(s)','Monto $']];
@@ -13125,7 +13285,7 @@ function despAbrirGuardado(id){
     var snap=JSON.parse(doc.data().data);
     // estado actual de cada pedido (si ya se despacho por otra via)
     snap.rows.forEach(function(r){ var p=DESP.peds.find(function(x){ return despKey(x)===r.k; }); if(p) r.desp=!!p.despachado; });
-    DESPREP={modo:'guardado', rows:snap.rows, meta:snap.meta, id:id};
+    DESPREP={modo:'guardado', rows:snap.rows, meta:snap.meta, id:id, ver:'todos', sel:{}};
     despMostrarReporte();
     document.getElementById('mDespReporte').classList.add('open');
   }).catch(function(){ toast('No se pudo abrir el reporte'); });
@@ -13142,7 +13302,7 @@ function despEliminarReporte(id){
   });
 }
 // Marca como despachados TODOS los pedidos del reporte guardado
-function despDespacharReporte(){
+function despDespacharReporte(soloKeys){
   if(DESPREP.modo!=='guardado' || !DESPREP.id) return;
   var id=DESPREP.id, entrada=despEntradaIdx(id);
   if(!entrada){ toast('Reporte no encontrado'); return; }
@@ -13150,6 +13310,7 @@ function despDespacharReporte(){
   var porKey={}; DESP.peds.forEach(function(p){ porKey[despKey(p)]=p; });
   var aplicar=[], yaDesp=0, anulados=0, noEncontrados=0;
   DESPREP.rows.forEach(function(r){
+    if(soloKeys && soloKeys.indexOf(r.k)<0) return;
     var p=porKey[r.k];
     if(!p){ noEncontrados++; return; }
     if(p.anulado){ anulados++; return; }
@@ -13162,7 +13323,9 @@ function despDespacharReporte(){
     return;
   }
   var btos=aplicar.reduce(function(s,x){ return s+x.r.qty; },0);
-  var msg='Marcar como DESPACHADOS los '+aplicar.length+' pedido(s) de "'+entrada.nombre+'" ('+despTxtBultos(btos)+')? Dejaran de salir en "Pendientes por despachar".';
+  var montoD=aplicar.reduce(function(s,x){ return s+(x.r.monto||0); },0);
+  var msg='Marcar como DESPACHADOS '+(soloKeys?'los '+aplicar.length+' pedido(s) seleccionados':'los '+aplicar.length+' pedido(s)')+' de "'+entrada.nombre+'" ('+despTxtBultos(btos)+' · $'+formatearNumeroConMiles(montoD,2)+')? Dejaran de salir en "Pendientes por despachar".';
+  if(soloKeys){ var quedan=DESPREP.rows.filter(function(r){ return !r.desp && soloKeys.indexOf(r.k)<0; }).length; if(quedan) msg+='\n\nQuedan '+quedan+' pedido(s) pendientes en este reporte.'; }
   var omit=[]; if(yaDesp) omit.push(yaDesp+' ya despachado(s)'); if(anulados) omit.push(anulados+' anulado(s)'); if(noEncontrados) omit.push(noEncontrados+' no encontrado(s)');
   if(omit.length) msg+='\n\nSe omiten: '+omit.join(', ')+'.';
   if(!confirm(msg)) return;
@@ -13178,15 +13341,18 @@ function despDespacharReporte(){
     return c;
   });
   despAplicarCambios(changes,function(ok,errores){
-    var completo=(errores.length===0 && noEncontrados===0);   // los anulados no salen: no impiden cerrar el reporte
-    var nuevoEstado=completo?'despachado':((ok.length+yaDesp)>0?'parcial':'pendiente');
+    DESPREP.rows.forEach(function(r){ if(ok.indexOf(r.k)>=0) r.desp=true; });
+    // Completo si no queda ningun pedido pendiente (los anulados no salen: no impiden cerrar el reporte)
+    var quedanPend=DESPREP.rows.some(function(r){ var p=porKey[r.k]; return !r.desp && !(p && p.anulado); });
+    var completo=(errores.length===0 && noEncontrados===0 && !quedanPend);
+    var hayDesp=DESPREP.rows.some(function(r){ return r.desp; });
+    var nuevoEstado=completo?'despachado':(hayDesp?'parcial':'pendiente');
     despActualizarIndice(function(arr){
       var x=arr.find(function(e){ return e.id===id; });
       if(x){ x.estado=nuevoEstado; if(nuevoEstado==='despachado'){ x.fechaDespacho=fecha+' '+hora; x.despachadoPor=quien; } }
       return arr;
     },function(){
-      ok.forEach(function(k){ delete DESP.dirty[k]; delete DESP.sel[k]; });
-      DESPREP.rows.forEach(function(r){ if(ok.indexOf(r.k)>=0) r.desp=true; });
+      ok.forEach(function(k){ delete DESP.dirty[k]; delete DESP.sel[k]; if(DESPREP.sel) delete DESPREP.sel[k]; });
       despMostrarReporte(); despRender(); despRenderGuardados();
       toast(errores.length?('Despachados '+ok.length+'. Error: '+errores.join(' | ')):(ok.length+' pedido(s) despachado(s)'+(anulados?(' ('+anulados+' anulado(s) omitido(s))'):(noEncontrados?' (hay pedidos no encontrados)':''))));
     });
@@ -13347,6 +13513,7 @@ function adminTab(tab){
   if(tab==='comisiones'){
     poblarSelectVendedorComisiones();
     renderComisionesGuardadas();
+    renderSupervClientes(); cargarSupervClientes(renderSupervClientes);
     if(!document.getElementById('comHasta').value){
       var hoyCom=fechaHoyISO();
       document.getElementById('comHasta').value=hoyCom;
@@ -13726,6 +13893,137 @@ function nombreClienteConCodigoProfit(clienteId, clienteNombre){
   return clienteNombre;
 }
 
+// ═══ Supervision por cliente ═══
+// 01/20 pueden asignar a un vendedor un % de "supervision" sobre lo que se
+// cobra a un cliente especifico (ej. un distribuidor grande atendido por la
+// oficina). Aplica a cobros registrados desde la fecha de la regla y se suma
+// a la comision del vendedor, aparte de su comision propia y de equipo.
+// Como siempre, la base es sin IVA.
+var SUPERV_CLIENTES=[];
+var SC_CLI_SEL='';
+function cargarSupervClientes(cb){
+  if(typeof db==='undefined'){ if(cb) cb(); return; }
+  db.collection('config').doc('supervision_clientes').get().then(function(d){
+    try{ SUPERV_CLIENTES=d.exists?JSON.parse(d.data().data||'[]'):[]; }catch(e){ SUPERV_CLIENTES=[]; }
+    if(cb) cb();
+  }).catch(function(){ if(cb) cb(); });
+}
+function guardarSupervClientes(mutar){
+  var ref=db.collection('config').doc('supervision_clientes'), lista=null;
+  return db.runTransaction(function(t){
+    return t.get(ref).then(function(doc){
+      lista=[]; try{ if(doc.exists) lista=JSON.parse(doc.data().data||'[]'); }catch(e){}
+      mutar(lista);
+      t.set(ref, {data:JSON.stringify(lista), actualizado:new Date().toISOString()});
+    });
+  }).then(function(){ SUPERV_CLIENTES=lista; return lista; });
+}
+function nombreClienteSC(id){
+  var n=nombreClienteLP(id); return n||id;
+}
+function renderSupervClientes(){
+  var w=document.getElementById('supClientesWrap'); if(!w) return;
+  var editable=puedeAprobarPagosCobranza();
+  var act=SUPERV_CLIENTES.filter(function(x){ return x.activo!==false; });
+  var h='<div class="dsp-card"><div class="dsp-head"><div><div class="dsp-title">Supervision por cliente</div>'+
+    '<div class="dsp-sub">Un vendedor puede cobrar un % de supervision sobre lo que se cobra a un cliente especifico (por ejemplo, un distribuidor atendido por 01/20), aunque no sea su cliente. Se suma a su comision en el reporte, sobre la base sin IVA, para cobros registrados desde la fecha indicada.</div></div></div>';
+  if(editable){
+    var vends=VENDEDORES.filter(function(v){ return !v.inactivo && v.id!=='00'; });
+    h+='<div class="dsp-grid" style="margin-top:10px">'+
+      '<div class="dsp-f dsp-span2" style="position:relative"><label>Cliente (nombre, codigo o RIF)</label><input type="text" id="scCli" placeholder="Escribe para buscar..." oninput="buscarClienteSC()" autocomplete="off">'+
+        '<div id="scSug" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:30;background:#fff;border:1px solid var(--borde);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.12);max-height:240px;overflow-y:auto"></div></div>'+
+      '<div class="dsp-f"><label>Vendedor que supervisa</label><select id="scVend"><option value="">Selecciona...</option>'+vends.map(function(v){ return '<option value="'+escUbic(v.id)+'">VEND '+escUbic(v.id)+' '+escUbic(v.nombre)+'</option>'; }).join('')+'</select></div>'+
+      '<div class="dsp-f"><label>% de supervision</label><input type="number" id="scPct" min="0" max="100" step="0.01" placeholder="Ej: 1"></div>'+
+      '<div class="dsp-f"><label>Desde (cobros registrados)</label><input type="date" id="scDesde" value="'+fechaHoyISO()+'"></div>'+
+    '</div><div class="dsp-btnrow" style="margin-top:6px"><button class="dsp-btn pri" onclick="agregarSupervCliente()">Agregar</button></div>';
+  }
+  h+='<div class="dsp-sec">Activas ('+act.length+')</div>';
+  if(!act.length) h+='<div class="dsp-empty">No hay supervisiones por cliente.</div>';
+  act.slice().sort(function(a,b){ return (a.vendedor+a.clienteId)<(b.vendedor+b.clienteId)?-1:1; }).forEach(function(x){
+    h+='<div class="dsp-ped" style="grid-template-columns:minmax(0,1fr) auto"><div>'+
+      '<div class="dsp-nm">'+escUbic(x.clienteId+' · '+nombreClienteSC(x.clienteId))+'</div>'+
+      '<div class="dsp-meta">Supervisa VEND '+escUbic(x.vendedor)+' '+escUbic(nombreVendedorCodigo(x.vendedor)||'')+' · desde '+escUbic(x.desde)+' · creada por '+escUbic(x.por||'')+'</div></div>'+
+      '<div class="dsp-side"><div class="dsp-nm">'+x.pct+'%</div>'+(editable?'<button class="dsp-btn sm" onclick="quitarSupervCliente(\''+escUbic(x.id)+'\')">Quitar</button>':'')+'</div></div>';
+  });
+  w.innerHTML=h+'</div>';
+}
+function buscarClienteSC(){
+  var q=normTxtLP(document.getElementById('scCli').value).trim(), box=document.getElementById('scSug');
+  SC_CLI_SEL='';
+  if(q.length<2){ box.style.display='none'; return; }
+  var res=CLIENTES_PROFIT.filter(function(c){ return normTxtLP((c.nombre||'')+' '+c.id+' '+(c.rif||'')).indexOf(q)>=0; }).slice(0,12);
+  box.innerHTML=res.length?res.map(function(c){ return '<div onclick="elegirClienteSC(\''+escUbic(c.id)+'\')" style="padding:7px 9px;border-bottom:1px solid #eee;cursor:pointer;font-size:12px"><strong>'+escUbic(c.nombre)+'</strong><div style="color:#888">Cod '+escUbic(c.id)+' · '+escUbic(c.rif||'')+' · VEND '+escUbic(c.vendedor||'')+'</div></div>'; }).join(''):'<div style="padding:8px;color:#aaa;font-size:12px">Sin resultados</div>';
+  box.style.display='block';
+}
+function elegirClienteSC(id){
+  SC_CLI_SEL=id;
+  document.getElementById('scCli').value=nombreClienteSC(id)+' ('+id+')';
+  document.getElementById('scSug').style.display='none';
+}
+function agregarSupervCliente(){
+  if(!puedeAprobarPagosCobranza()) return;
+  var cli=SC_CLI_SEL, vend=document.getElementById('scVend').value, pct=parseFloat(document.getElementById('scPct').value), desde=document.getElementById('scDesde').value;
+  if(!cli){ toast('Elige el cliente de la lista'); return; }
+  if(!vend){ toast('Elige el vendedor'); return; }
+  if(!(pct>0 && pct<=100)){ toast('Indica un % valido'); return; }
+  if(!desde){ toast('Indica desde que fecha aplica'); return; }
+  if(SUPERV_CLIENTES.some(function(x){ return x.activo!==false && x.clienteId===cli && x.vendedor===vend; })){ toast('Ese vendedor ya supervisa a ese cliente. Quita la regla actual para cambiarla.'); return; }
+  var regla={id:'SC-'+Date.now()+'-'+Math.random().toString(36).substr(2,4), clienteId:cli, clienteNombre:nombreClienteSC(cli), vendedor:vend, pct:Math.round(pct*100)/100, desde:desde, activo:true, por:VEND.nombre+' (VEND '+VEND.codigo+')', fecha:new Date().toLocaleString('es-VE')};
+  guardarSupervClientes(function(l){ l.push(regla); }).then(function(){ toast('Supervision agregada'); SC_CLI_SEL=''; renderSupervClientes(); })
+    .catch(function(e){ console.log(e); alert('No se pudo guardar (sin conexion). Intenta de nuevo.'); });
+}
+function quitarSupervCliente(id){
+  if(!puedeAprobarPagosCobranza()) return;
+  var x=SUPERV_CLIENTES.find(function(r){ return r.id===id; }); if(!x) return;
+  if(!confirm('¿Quitar la supervision de VEND '+x.vendedor+' sobre '+x.clienteId+' '+nombreClienteSC(x.clienteId)+'? Los reportes ya guardados no cambian; desde hoy deja de sumar.')) return;
+  var hoy=fechaHoyISO();
+  guardarSupervClientes(function(l){ l.forEach(function(r){ if(r.id===id){ r.activo=false; r.hasta=hoy; r.quitadoPor=VEND.nombre+' (VEND '+VEND.codigo+')'; } }); })
+    .then(function(){ toast('Supervision quitada'); renderSupervClientes(); })
+    .catch(function(){ alert('No se pudo guardar (sin conexion). Intenta de nuevo.'); });
+}
+// Calcula la supervision por cliente de un vendedor en el rango.
+// contados: {pagoId:true} ya incluidos en reportes guardados de ESTE vendedor
+function calcularSupervClientesVendedor(vid, pagos, desde, hasta, contados, tasaRespaldo){
+  var reglas=SUPERV_CLIENTES.filter(function(x){ return x.vendedor===vid; });
+  var out=[];
+  reglas.forEach(function(rg){
+    var ini=rg.desde>desde?rg.desde:desde;
+    var fin=(rg.activo===false && rg.hasta && rg.hasta<hasta)?rg.hasta:hasta;
+    var item={reglaId:rg.id, clienteId:rg.clienteId, clienteNombre:nombreClienteSC(rg.clienteId), pct:rg.pct, montoUSD:0, montoBS:0, montoDivisaUSD:0, pagos:[]};
+    pagos.forEach(function(p){
+      if(p.estado!=='confirmado' || p.clienteId!==rg.clienteId || p.vendedor===vid || contados[p.id]) return;
+      var f=(p.fechaRegistroISO||'').substring(0,10);
+      if(!f || f<ini || f>fin) return;
+      var deps=p.depositos||[], bs=0, usdT=0, usdTot=0;
+      deps.forEach(function(d){ usdTot+=(d.montoUSD||0); if(d.formaPago==='transferencia'){ bs+=(d.monto||0); usdT+=(d.montoUSD||0); } });
+      var base=Math.round(((p.montoUSD||0)-ivaNoComisionablePago(p))*100)/100;
+      if(base<=0) return;
+      var frac=usdTot>0.0001?Math.min(1, usdT/usdTot):1;
+      var tasa=usdT>0?bs/usdT:(tasaRespaldo||0);
+      var baseT=base*frac;
+      item.montoUSD+=base;
+      item.montoBS+=baseT*tasa;
+      item.montoDivisaUSD+=base-baseT;
+      item.pagos.push({id:p.id, fecha:f, vendedor:p.vendedor, montoComisionable:base});
+    });
+    if(!item.pagos.length) return;
+    item.montoUSD=Math.round(item.montoUSD*100)/100;
+    item.montoBS=Math.round(item.montoBS*100)/100;
+    item.montoDivisaUSD=Math.round(item.montoDivisaUSD*100)/100;
+    out.push(item);
+  });
+  return out;
+}
+function supCliComisionUSD(r){ return Math.round((r.supClientes||[]).reduce(function(a,x){ return a+x.montoUSD*x.pct/100; },0)*100)/100; }
+function supCliComisionBS(r){ return Math.round((r.supClientes||[]).reduce(function(a,x){ return a+(x.montoBS||0)*x.pct/100; },0)*100)/100; }
+function supCliComisionDivisa(r){ return Math.round((r.supClientes||[]).reduce(function(a,x){ return a+(x.montoDivisaUSD||0)*x.pct/100; },0)*100)/100; }
+function supClientesTexto(r, verUSD, verBS, sep){
+  return (r.supClientes||[]).map(function(x){
+    return x.clienteId+' '+x.clienteNombre+' ('+x.pct+'% de '+textoMontoMoneda(x.montoUSD, x.montoBS||0, verUSD, verBS, x.montoDivisaUSD||0)+', '+x.pagos.length+' cobro'+(x.pagos.length!==1?'s':'')+') = '+
+      textoMontoMoneda(Math.round(x.montoUSD*x.pct)/100, Math.round((x.montoBS||0)*x.pct)/100, verUSD, verBS, Math.round((x.montoDivisaUSD||0)*x.pct)/100);
+  }).join(sep);
+}
+
 function puedeAccederComisiones(){
   return VEND && (VEND.codigo==='01'||VEND.codigo==='20'||VEND.codigo==='00');
 }
@@ -13756,7 +14054,11 @@ function calcularComisiones(){
   var cont=document.getElementById('comisionesResultados');
   cont.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Calculando...</div>';
   document.getElementById('comisionesExportWrap').classList.add('hidden');
+  cargarSupervClientes(function(){
   cargarTodosPagosCobranzaFirebase(function(pagos){
+    // Supervision por cliente: ya contados por vendedor (solo en sus reportes)
+    var contadosSupCli={};
+    COMISIONES_REGISTROS.forEach(function(rg){ (rg.supClientes||[]).forEach(function(x){ (x.pagos||[]).forEach(function(pp){ (contadosSupCli[rg.vendedorId]=contadosSupCli[rg.vendedorId]||{})[pp.id]=true; }); }); });
     // Cualquier pago que YA este incluido en algun reporte de comisiones
     // guardado (sin importar de que vendedor o periodo) no se vuelve a
     // contar aqui - evita cobrar dos veces la misma comision si los
@@ -13922,8 +14224,9 @@ function calcularComisiones(){
       });
       var comisionSupervisorUSD=Math.round(montoSupervisadoTotalUSD*pctSuper/100*100)/100;
       var comisionTotalUSD=Math.round((comisionPropiaUSD+comisionSupervisorUSD)*100)/100;
+      var supClientes=calcularSupervClientesVendedor(v.id, pagos, desde, hasta, contadosSupCli[v.id]||{}, tasaProm);
 
-      if(datos.montoUSD<=0 && comisionSupervisorUSD<=0) continue;
+      if(datos.montoUSD<=0 && comisionSupervisorUSD<=0 && !supClientes.length) continue;
 
       var rNuevo={
         vendedorId:v.id, vendedorNombre:v.nombre,
@@ -13940,6 +14243,7 @@ function calcularComisiones(){
         montoSupervisadoDivisaUSD:Math.round(montoSupervisadoDivisaUSD*100)/100,
         comisionSupervisorUSD:comisionSupervisorUSD,
         comisionTotalUSD:comisionTotalUSD,
+        supClientes:supClientes,
         detallePagos:detallePagos, verDetalle:false
       };
       recalcularTotalesComision(rNuevo);
@@ -13947,6 +14251,7 @@ function calcularComisiones(){
     }
     ULTIMO_CALCULO_COMISIONES={desde:desde, hasta:hasta, lista:resultado, omitidosPorYaContados:totalOmitidosPorYaContados, pendAsig:pendAsig};
     renderResultadosComisiones();
+  });
   });
 }
 
@@ -14084,10 +14389,13 @@ function montoSupervisadoBSComision(r){
 function recalcularTotalesComision(r){
   r.comisionSupervisorBS=comisionSupervisorBSComision(r);
   r.comisionSupervisorDivisaUSD=comisionSupervisorDivisaComision(r);
-  r.comisionTotalUSD=Math.round(((r.comisionPropiaUSD||0)+(r.comisionSupervisorUSD||0))*100)/100;
-  r.comisionTotalBS=Math.round((comisionPropiaBSComision(r)+r.comisionSupervisorBS)*100)/100;
+  r.comisionSupClienteUSD=supCliComisionUSD(r);
+  r.comisionSupClienteBS=supCliComisionBS(r);
+  r.comisionSupClienteDivisaUSD=supCliComisionDivisa(r);
+  r.comisionTotalUSD=Math.round(((r.comisionPropiaUSD||0)+(r.comisionSupervisorUSD||0)+r.comisionSupClienteUSD)*100)/100;
+  r.comisionTotalBS=Math.round((comisionPropiaBSComision(r)+r.comisionSupervisorBS+r.comisionSupClienteBS)*100)/100;
   // Parte de la comision total que se paga en $ (cobros en divisas)
-  r.comisionTotalDivisaUSD=Math.round((comisionPropiaDivisaComision(r)+r.comisionSupervisorDivisaUSD)*100)/100;
+  r.comisionTotalDivisaUSD=Math.round((comisionPropiaDivisaComision(r)+r.comisionSupervisorDivisaUSD+r.comisionSupClienteDivisaUSD)*100)/100;
 }
 // Texto "$X" / "Bs Y" / "$X / Bs Y" segun la moneda elegida. Si hay una
 // parte en divisas (divUSD), en la vista en Bs se muestra aparte en $:
@@ -14171,6 +14479,11 @@ function renderResultadosComisiones(){
         'Comision por equipo ('+pctSupHtml+' de '+textoMontoMoneda(r.montoSupervisadoUSD, montoSupervisadoBSComision(r), verUSD, verBS, montoSupervisadoDivisaComision(r))+' cobrado por su equipo) = <strong>'+textoMontoMoneda(r.comisionSupervisorUSD, comisionSupervisorBSComision(r), verUSD, verBS, comisionSupervisorDivisaComision(r))+'</strong>'+
         (r.detalleSupervisados.length>0?'<div style="margin-top:3px">'+detalleSupervisadosTexto(r, verUSD, verBS, ' | ')+'</div>':'<div style="margin-top:3px;color:#aaa">Su equipo no tuvo cobros en este periodo</div>')+
       '</td></tr>';
+    }
+    if(r.supClientes && r.supClientes.length){
+      html+='<tr style="background:#f8f9fc"><td colspan="'+nColsRes+'" style="padding:5px 5px 5px 20px;font-size:11px;color:#666">'+
+        'Supervision por cliente = <strong>'+textoMontoMoneda(r.comisionSupClienteUSD||0, r.comisionSupClienteBS||0, verUSD, verBS, r.comisionSupClienteDivisaUSD||0)+'</strong>'+
+        '<div style="margin-top:3px">'+escUbic(supClientesTexto(r, verUSD, verBS, ' | '))+'</div></td></tr>';
     }
     if(r.verDetalle){
       html+='<tr><td colspan="'+nColsRes+'" style="padding:0">'+
@@ -14304,6 +14617,7 @@ function guardarReporteComisiones(){
     existente.montoSupervisadoDivisaUSD=r.montoSupervisadoDivisaUSD; existente.comisionSupervisorDivisaUSD=r.comisionSupervisorDivisaUSD;
     existente.comisionTotalDivisaUSD=r.comisionTotalDivisaUSD;
     existente.detallePagos=r.detallePagos;
+    existente.supClientes=r.supClientes||[]; existente.comisionSupClienteUSD=r.comisionSupClienteUSD||0; existente.comisionSupClienteBS=r.comisionSupClienteBS||0; existente.comisionSupClienteDivisaUSD=r.comisionSupClienteDivisaUSD||0;
     existente.moneda=monedaActual;
     existente.fechaCalculo=new Date().toISOString();
     existente.calculadoPor=VEND.nombre+' (VEND '+VEND.codigo+') (editado)';
@@ -14329,6 +14643,7 @@ function guardarReporteComisiones(){
       montoSupervisadoDivisaUSD:r.montoSupervisadoDivisaUSD, comisionSupervisorDivisaUSD:r.comisionSupervisorDivisaUSD,
       comisionTotalDivisaUSD:r.comisionTotalDivisaUSD,
       detallePagos:r.detallePagos,
+      supClientes:r.supClientes||[], comisionSupClienteUSD:r.comisionSupClienteUSD||0, comisionSupClienteBS:r.comisionSupClienteBS||0, comisionSupClienteDivisaUSD:r.comisionSupClienteDivisaUSD||0,
       moneda:monedaActual,
       estado:'pendiente',
       fechaCalculo:new Date().toISOString(),
@@ -14390,6 +14705,7 @@ function construirCalculoDesdeGuardado(id){
     comisionPropiaBS:r.comisionPropiaBS, comisionPropiaDivisaUSD:r.comisionPropiaDivisaUSD,
     montoSupervisadoDivisaUSD:r.montoSupervisadoDivisaUSD, comisionSupervisorDivisaUSD:r.comisionSupervisorDivisaUSD,
     comisionTotalDivisaUSD:r.comisionTotalDivisaUSD,
+    supClientes:r.supClientes||[], comisionSupClienteUSD:r.comisionSupClienteUSD||0, comisionSupClienteBS:r.comisionSupClienteBS||0, comisionSupClienteDivisaUSD:r.comisionSupClienteDivisaUSD||0,
     detallePagos:r.detallePagos||[], verDetalle:true
   }]};
 }
@@ -14549,6 +14865,7 @@ function descargarExcelComisiones(){
     if(verBS) fila.push(r.comisionTotalBS);
     if(verDivX) fila.push(r.comisionTotalDivisaUSD||0);
     filas.push(fila);
+    if(r.supClientes && r.supClientes.length) filas.push(['   Supervision por cliente (incluida en el total): '+textoMontoMoneda(r.comisionSupClienteUSD||0, r.comisionSupClienteBS||0, verUSD, verBS, r.comisionSupClienteDivisaUSD||0)+' — '+supClientesTexto(r, verUSD, verBS, '; ')]);
   }
   filas.push([]);
   var filaTotal=['TOTAL GENERAL',''];
@@ -14678,6 +14995,9 @@ function descargarPDFComisiones(){
     '</tr>';
     if(r.esSupervisor){
       html+='<tr><td colspan="'+numCols+'" class="wrap" style="font-size:10.5px;color:#666">Comision por equipo ('+r.pctSupervisor+'% de '+textoMontoMoneda(r.montoSupervisadoUSD, montoSupervisadoBSComision(r), verUSD, verBS, montoSupervisadoDivisaComision(r))+') = '+textoMontoMoneda(r.comisionSupervisorUSD, comisionSupervisorBSComision(r), verUSD, verBS, comisionSupervisorDivisaComision(r))+(r.detalleSupervisados.length>0?' — '+detalleSupervisadosTexto(r, verUSD, verBS, ', '):'')+'</td></tr>';
+    }
+    if(r.supClientes && r.supClientes.length){
+      html+='<tr><td colspan="'+numCols+'" class="wrap" style="font-size:10.5px;color:#666">Supervision por cliente = '+textoMontoMoneda(r.comisionSupClienteUSD||0, r.comisionSupClienteBS||0, verUSD, verBS, r.comisionSupClienteDivisaUSD||0)+' — '+escUbic(supClientesTexto(r, verUSD, verBS, '; '))+'</td></tr>';
     }
   }
   html+='<tr class="total-row"><td colspan="'+(numCols-(verUSD?1:0)-(verBS?1:0)-(verDivP?1:0))+'" class="num">TOTAL GENERAL</td>'+
@@ -20058,7 +20378,11 @@ function ejecutarReaplicarAbono(){
 function descargarExcelCxCActual(){
   if(!CUENTAS_COBRAR || CUENTAS_COBRAR.length===0){ toast('No hay cuentas por cobrar cargadas'); return; }
   var filas=[['NUMERO','EMISION','VENCIMIENTO','CODIGO','CLIENTE','VENDEDOR','IVA','OTROS','NETO','SALDO','ORIGEN','AJUSTADO']];
-  var docsOrdenados=CUENTAS_COBRAR.slice().sort(function(a,b){ return (a.numero||'').localeCompare(b.numero||'', undefined, {numeric:true}); });
+  // Los documentos en 0 se guardan en la base (sirven para el cruce), pero
+  // no se exportan: para el control de CxC no aportan. Los saldos a favor si.
+  var enCero=CUENTAS_COBRAR.filter(function(d){ return Math.abs(d.saldo||0)<=0.009; }).length;
+  var docsOrdenados=CUENTAS_COBRAR.filter(function(d){ return Math.abs(d.saldo||0)>0.009; }).sort(function(a,b){ return (a.numero||'').localeCompare(b.numero||'', undefined, {numeric:true}); });
+  if(!docsOrdenados.length){ toast('No hay documentos con saldo pendiente'); return; }
   for(var i=0;i<docsOrdenados.length;i++){
     var d=docsOrdenados[i];
     var origenTxt=d.origenBase==='fiscal'?'Fiscal':(d.origenBase==='diferencia'?'Diferencia 35%':'Real');
@@ -20073,7 +20397,7 @@ function descargarExcelCxCActual(){
   XLSX.utils.book_append_sheet(wb, ws, 'CxC');
   var fechaHoy=new Date().toISOString().substring(0,10);
   XLSX.writeFile(wb, 'cuentas_por_cobrar_'+fechaHoy+'.xlsx');
-  toast('Excel generado con '+docsOrdenados.length+' documentos');
+  toast('Excel generado con '+docsOrdenados.length+' documentos con saldo'+(enCero?' ('+enCero+' en 0 no se incluyen)':''));
 }
 
 function renderListaCxCAdmin(){
@@ -24336,7 +24660,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-11-1300';
+var APP_VERSION='2026-12-13-1630';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
