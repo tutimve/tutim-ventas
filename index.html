@@ -12528,8 +12528,28 @@ function despCargar(manual){
   if(lista) lista.innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Cargando pedidos de todos los vendedores...</div>';
   cargarTodosFirebase(function(todos){
     DESP.peds=todos||[]; DESP.dirty={}; DESP.sel={};
-    cargarUbicaciones(function(){ despRender(); });
+    cargarUbicaciones(function(){ despRender(); despCargarEnReporte(despRender); });
   });
+}
+// Pedidos que ya estan en un reporte guardado pendiente o parcial:
+// k -> {id, nombre}. No se vuelven a incluir en un reporte nuevo.
+var DESP_EN_REP={};
+function despCargarEnReporte(cb){
+  despCargarIndice(function(){
+    var abiertos=DESPIDX.filter(function(e){ return e.estado!=='despachado'; });
+    var mapa={};
+    Promise.all(abiertos.map(function(e){
+      return db.collection('config').doc('despRep_'+e.id).get().then(function(doc){
+        if(!doc.exists) return;
+        var snap={}; try{ snap=JSON.parse(doc.data().data); }catch(x){ return; }
+        (snap.rows||[]).forEach(function(r){ if(!mapa[r.k]) mapa[r.k]={id:e.id, nombre:e.nombre}; });
+      }).catch(function(){});
+    })).then(function(){ DESP_EN_REP=mapa; if(cb) cb(); });
+  });
+}
+function despEnReporte(p){
+  var x=DESP_EN_REP[despKey(p)];
+  return (x && !p.despachado && !(DESPREP.modo==='guardado' && DESPREP.id===x.id))?x:null;
 }
 function despUbic(p, mapa){
   var cli=(mapa&&mapa[p.cliente.id])||p.cliente;
@@ -12618,6 +12638,8 @@ function despFila(p, prodPorId, tr){
   else if(p.recibidoOficina) tag='<span class="tag" style="font-size:10px;background:#1B2A6B;color:#fff">Recibido x Oficina</span>';
   else tag='<span class="tag" style="font-size:10px;background:#FFF3CD;color:#856404">Pendiente</span>';
   if(p.modificadoDespuesDespacho) tag+=' <span class="tag" style="font-size:10px;background:#FCE4D6;color:#9C4221;font-weight:700">Modificado despues de despachar</span>';
+  var enRep=(!esDesp && DESP_EN_REP[despKey(p)])||null;
+  if(enRep) tag+=' <span class="tag" style="font-size:10px;background:#EAF2FF;color:#1B2A6B;font-weight:700">En reporte: '+escUbic(enRep.nombre)+'</span>';
   var ctrl;
   if(esDesp){
     ctrl='<button class="dsp-undo" onclick="despDeshacer(this.getAttribute(&quot;data-k&quot;))" data-k="'+ka+'">Deshacer</button>';
@@ -12928,9 +12950,15 @@ function despNombreFiltroTransp(){
   return v==='__sin'?'Sin transporte':(v?despNombreTransp(v):'Todos');
 }
 // Filas del reporte "vivo": pedidos del filtro actual que tienen bultos cargados
+var DESP_INCLUIR_EN_REP=false, DESP_OMITIDOS_EN_REP=0;
+function despToggleIncluirEnRep(v){ DESP_INCLUIR_EN_REP=v; despReporteRefrescar(); }
 function despFilasReporteVivo(){
   var mapa=mapaClientesUbic();
-  return despFiltrados().filter(despTieneBulto).map(function(p){
+  DESP_OMITIDOS_EN_REP=0;
+  return despFiltrados().filter(despTieneBulto).filter(function(p){
+    if(DESP_INCLUIR_EN_REP || p.despachado || !DESP_EN_REP[despKey(p)]) return true;
+    DESP_OMITIDOS_EN_REP++; return false;
+  }).map(function(p){
     var u=despUbic(p,mapa), tr=despTransporteDe(p,u);
     return {k:despKey(p), vend:p.vendedor||'', id:p.id, estado:u.estado, ciudad:u.ciudad,
       transp:tr?tr.nombre:DESP_TRANSP_SIN, transpId:tr?tr.id:'', qty:despBultosCant(p),
@@ -13057,8 +13085,9 @@ function despLimpiarFiltrosVacio(){
 function despReporte(){
   if(Object.keys(DESP.dirty).length){ toast('Guarda primero los bultos cargados'); return; }
   if(DESP_TR_PREVIO===null) DESP_TR_PREVIO=despVal('despFiltroTransp')||'';
+  DESP_INCLUIR_EN_REP=false;
   var rows=despFilasReporteVivo();
-  if(!rows.length){ toast('No hay pedidos con bultos cargados en este filtro'); return; }
+  if(!rows.length){ toast(DESP_OMITIDOS_EN_REP?('Los pedidos con bultos de este filtro ya estan en reportes guardados ('+DESP_OMITIDOS_EN_REP+'). Abrelos desde "📄 Guardados"'):'No hay pedidos con bultos cargados en este filtro'); return; }
   DESPREP={modo:'vivo', rows:rows, meta:despMetaVivo(), id:null};
   despMostrarReporte();
   document.getElementById('mDespReporte').classList.add('open');
@@ -13115,7 +13144,7 @@ function despRepQuitarFilas(){
   var keys=despRepSelKeys(); if(!keys.length){ toast('Selecciona los pedidos'); return; }
   if(!confirm('Quitar '+keys.length+' pedido(s) de este reporte? Siguen pendientes por despachar y podras incluirlos en otro reporte.')) return;
   DESPREP.rows=DESPREP.rows.filter(function(r){ return keys.indexOf(r.k)<0 || r.desp; });
-  despGuardarSnapshot(function(ok){ if(!ok) return; DESPREP.sel={}; despMostrarReporte(); despRenderGuardados(); toast(keys.length+' pedido(s) quitados del reporte'); });
+  despGuardarSnapshot(function(ok){ if(!ok) return; DESPREP.sel={}; keys.forEach(function(k){ delete DESP_EN_REP[k]; }); despMostrarReporte(); despRenderGuardados(); despRender(); toast(keys.length+' pedido(s) quitados del reporte'); });
 }
 function despRepDespacharSel(){
   var keys=despRepSelKeys(); if(!keys.length){ toast('Selecciona los pedidos que salen'); return; }
@@ -13127,7 +13156,12 @@ function despMostrarReporte(){
   var entry=DESPREP.id?despEntradaIdx(DESPREP.id):null;
   document.getElementById('despReporteTitulo').textContent=vivo?'Bultos por Estado y Ciudad':(meta.nombre||'Reporte guardado');
   var h='';
-  if(vivo) h+=despSelectTranspReporte();
+  if(vivo){
+    h+=despSelectTranspReporte();
+    if(DESP_OMITIDOS_EN_REP && !DESP_INCLUIR_EN_REP) h+='<div class="dsp-banner par" style="margin-bottom:12px"><strong>'+DESP_OMITIDOS_EN_REP+' pedido(s)</strong> de este filtro ya estan en otro reporte guardado y no se incluyen. <a href="#" onclick="despToggleIncluirEnRep(true);return false">Incluirlos y moverlos a este reporte</a></div>';
+    else if(DESP_INCLUIR_EN_REP) h+='<div class="dsp-banner par" style="margin-bottom:12px">Se incluyen pedidos que estaban en otro reporte: al guardar este, <strong>se sacan del reporte anterior</strong>. <a href="#" onclick="despToggleIncluirEnRep(false);return false">No incluirlos</a></div>';
+    if(DESPREP.rows.length) h+='<div class="dsp-banner pen" style="margin-bottom:12px">Para <strong>despachar solo una parte</strong>, <strong>cambiar el transporte</strong> o <strong>sacar pedidos</strong>, primero toca <strong>"Guardar reporte"</strong>: al guardarlo aparecen las casillas y esas opciones.</div>';
+  }
   else if(entry){
     h+='<div class="dsp-banner '+(entry.estado==='despachado'?'ok':(entry.estado==='parcial'?'par':'pen'))+'">'+
       (entry.estado==='despachado'?'<strong>Despachado</strong> el '+escUbic(entry.fechaDespacho||'')+(entry.despachadoPor?' por '+escUbic(entry.despachadoPor):''):(entry.estado==='parcial'?'<strong>Despachado parcialmente</strong>: quedaron pedidos pendientes':'<strong>Pendiente de despacho</strong>'))+'</div>';
@@ -13253,12 +13287,38 @@ function despGuardarReporte(luegoDespachar){
   db.collection('config').doc('despRep_'+id).set({data:JSON.stringify({meta:meta, rows:DESPREP.rows}), actualizado:meta.creado}).then(function(){
     despActualizarIndice(function(arr){ arr.unshift(entrada); return arr; }, function(ok){
       if(!ok) return;
-      DESPREP={modo:'guardado', rows:DESPREP.rows, meta:meta, id:id};
-      despMostrarReporte();
-      toast('Reporte guardado');
-      if(luegoDespachar) despDespacharReporte();
+      var movidos={};
+      DESPREP.rows.forEach(function(r){ var x=DESP_EN_REP[r.k]; if(x && x.id!==id) (movidos[x.id]=movidos[x.id]||[]).push(r.k); });
+      DESPREP={modo:'guardado', rows:DESPREP.rows, meta:meta, id:id, ver:'todos', sel:{}};
+      DESP_INCLUIR_EN_REP=false;
+      despSacarDeReportes(movidos, function(){
+        despCargarEnReporte(function(){ despRender(); despMostrarReporte(); });
+        despMostrarReporte();
+        toast('Reporte guardado'+(Object.keys(movidos).length?' (pedidos movidos desde otro reporte)':''));
+        if(luegoDespachar) despDespacharReporte();
+      });
     });
   }).catch(function(){ toast('Error guardando el reporte en Firebase'); });
+}
+// Saca pedidos de otros reportes guardados (cuando se mueven a uno nuevo)
+function despSacarDeReportes(movidos, cb){
+  var ids=Object.keys(movidos);
+  if(!ids.length){ cb(); return; }
+  Promise.all(ids.map(function(rid){
+    var ref=db.collection('config').doc('despRep_'+rid);
+    return ref.get().then(function(doc){
+      if(!doc.exists) return null;
+      var snap=JSON.parse(doc.data().data);
+      snap.rows=(snap.rows||[]).filter(function(r){ return movidos[rid].indexOf(r.k)<0; });
+      var R=despArmarReporte(snap.rows);
+      return ref.set({data:JSON.stringify(snap), actualizado:new Date().toISOString()}).then(function(){ return {id:rid, R:R}; });
+    }).catch(function(){ return null; });
+  })).then(function(res){
+    despActualizarIndice(function(arr){
+      res.forEach(function(x){ if(!x) return; var e=arr.find(function(y){ return y.id===x.id; }); if(e){ e.pedidos=x.R.tot.rows.length; e.bultos=x.R.tot.qty; e.monto=Math.round(x.R.tot.monto*100)/100; } });
+      return arr;
+    }, function(){ cb(); });
+  });
 }
 function despAbrirGuardados(){
   document.getElementById('despGuardadosLista').innerHTML='<div style="color:#aaa;font-size:13px;text-align:center;padding:12px">Cargando...</div>';
@@ -13298,6 +13358,7 @@ function despEliminarReporte(id){
       if(!ok) return;
       if(DESPREP.id===id) cerrarModal('mDespReporte');
       despRenderGuardados(); toast('Reporte eliminado');
+      despCargarEnReporte(despRender);
     });
   });
 }
@@ -24660,7 +24721,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-13-1630';
+var APP_VERSION='2026-12-13-1730';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
