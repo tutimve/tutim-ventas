@@ -2809,7 +2809,10 @@ input[type=file]:hover{border-color:var(--azul-m)}
       <div class="field" style="flex:1"><label>Presentacion (libre)</label><input type="text" id="productoTipo" placeholder="Ej: Bolsa, Display, Granel..."></div>
     </div>
     <div class="field"><label>Unidades por bulto</label><input type="number" id="productoUniVenta" placeholder="Ej: 36" value="1"></div>
-    <div class="field"><label>CBM por bulto/caja (para calcular cuanto cabe en el contenedor)</label><input type="number" step="0.0001" id="productoCbm" placeholder="Ej: 0.045"></div>
+    <div style="display:flex;gap:8px">
+      <div class="field" style="flex:1"><label>CBM (m³) por bulto/caja</label><input type="number" step="0.0001" id="productoCbm" placeholder="Ej: 0.045"></div>
+      <div class="field" style="flex:1"><label>Peso por bulto (kg)</label><input type="number" step="0.01" id="productoPeso" placeholder="Ej: 4.5"></div>
+    </div>
     <div style="background:#F5F7FA;border-radius:8px;padding:10px;margin-bottom:12px">
       <label style="font-size:11px;color:#666;text-transform:none;letter-spacing:0;display:block;margin-bottom:6px">O calcula el CBM desde las medidas de la caja</label>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-end">
@@ -12660,11 +12663,18 @@ function despFila(p, prodPorId, tr){
         '<div class="dsp-nm">'+escUbic((p.cliente&&p.cliente.nombre)||'')+'</div>'+
         '<div class="dsp-meta">Cod '+escUbic(cid)+' · VEND '+escUbic(p.vendedor||'')+' · Pedido: '+(p.bultos||0)+' btos · <strong>$'+formatearNumeroConMiles(p.monto||0,2)+'</strong></div>'+
         (itemsTxt?'<div class="dsp-items">'+escUbic(itemsTxt)+'</div>':'')+
+        despHtmlCargaFila(p)+
         lineaTr+
         '<div class="dsp-tags">'+tag+'</div>'+
       '</div>'+
       '<div class="dsp-side"><div class="dsp-fecha">'+escUbic(p.fecha||'')+'</div><div>'+ctrl+'</div></div>'+
     '</div>';
+}
+function despHtmlCargaFila(p){
+  var c=despCargaPedido(p);
+  return '<div class="dsp-items">📦 <strong>'+despTxtCarga(c.m3,c.kg)+'</strong>'+
+    (c.extra?' <span style="color:#888">(incluye '+c.extra+' bto bolsa bonificacion)</span>':'')+
+    (c.falta?' <span style="color:#b26a00">· faltan medidas o peso en Productos</span>':'')+'</div>';
 }
 function despBultoCambio(el){
   var k=el.getAttribute('data-k');
@@ -12691,8 +12701,8 @@ function despSeleccionados(){
 }
 function despActualizarBarra(lista){
   lista=lista||despFiltrados();
-  var conBulto=0, desp=0, btos=0, monto=0;
-  lista.forEach(function(p){ if(p.despachado) desp++; var q=despBultosCant(p); if(q) conBulto++; btos+=q; monto+=p.monto||0; });
+  var conBulto=0, desp=0, btos=0, monto=0, m3=0, kg=0;
+  lista.forEach(function(p){ if(p.despachado) desp++; var q=despBultosCant(p); if(q) conBulto++; btos+=q; monto+=p.monto||0; var c=despCargaPedido(p,q); m3+=c.m3; kg+=c.kg; });
   var nSel=despSeleccionados().length, nDirty=Object.keys(DESP.dirty).length;
   var r=document.getElementById('despResumen');
   if(r) r.innerHTML=
@@ -12700,6 +12710,8 @@ function despActualizarBarra(lista){
     '<div class="dsp-stat"><div class="n">'+btos+'</div><div class="l">Bultos cargados</div></div>'+
     '<div class="dsp-stat"><div class="n">'+conBulto+'<span style="font-size:13px;font-weight:600;color:#6b7194"> / '+lista.length+'</span></div><div class="l">Pedidos con bultos</div></div>'+
     '<div class="dsp-stat"><div class="n">$'+formatearNumeroConMiles(monto,2)+'</div><div class="l">Monto</div></div>'+
+    '<div class="dsp-stat"><div class="n">'+formatearNumeroConMiles(m3,2)+'</div><div class="l">m³</div></div>'+
+    '<div class="dsp-stat"><div class="n">'+formatearNumeroConMiles(kg,1)+'</div><div class="l">Peso kg</div></div>'+
     '<div class="dsp-stat"><div class="n">'+desp+'</div><div class="l">Despachados</div></div>'+
     (nDirty?'<div class="dsp-stat warn"><div class="n">'+nDirty+'</div><div class="l">Sin guardar</div></div>':'');
   var bg=document.getElementById('despBtnGuardar'); if(bg) bg.textContent='Guardar bultos'+(nDirty?' ('+nDirty+')':'');
@@ -12818,18 +12830,68 @@ function despCantDeTexto(v){
   return despTokensBulto(v).length;
 }
 function despBultosCant(p){ return despCantDeTexto(despBultoEfectivo(p)); }
+// ═══ Carga (m³ y peso) de cada pedido ═══
+// Con el CBM y el peso por bulto de cada producto (Admin > Productos). Si en
+// Despacho se cargan mas bultos que los del pedido, la diferencia son bultos
+// de BOLSA de bonificacion: se suman con las medidas del producto bolsa.
+function despMedidasProd(id){
+  var pr=PRODUCTOS.find(function(x){ return x.id===id; });
+  return {cbm:pr?(parseFloat(pr.cbmCaja)||0):0, kg:pr?(parseFloat(pr.pesoCaja)||0):0};
+}
+function despEsBolsa(id){
+  var pr=PRODUCTOS.find(function(x){ return x.id===id; });
+  return !!pr && /bolsa/i.test((pr.tipo||'')+' '+(pr.nombre||''));
+}
+// Producto bolsa para la bonificacion: el de la bonificacion del pedido, o la
+// bolsa con mas bultos en el pedido, o la primera bolsa activa del catalogo
+function despProdBolsa(p){
+  var bon=Object.keys(p.bonificacionesUnidades||{}).filter(function(id){ return p.bonificacionesUnidades[id]>0 && despEsBolsa(id); });
+  if(bon.length) return bon[0];
+  var it=p.items||{}, mejor=null;
+  Object.keys(it).forEach(function(id){ if(it[id]>0 && despEsBolsa(id) && (!mejor || it[id]>it[mejor])) mejor=id; });
+  if(mejor) return mejor;
+  var b=PRODUCTOS.find(function(x){ return x.activo!==false && despEsBolsa(x.id) && (parseFloat(x.cbmCaja)||parseFloat(x.pesoCaja)); })||PRODUCTOS.find(function(x){ return despEsBolsa(x.id); });
+  return b?b.id:null;
+}
+function despCargaPedido(p, qtyDesp){
+  var it=p.items||{}, m3=0, kg=0, btPed=0, falta=false;
+  Object.keys(it).forEach(function(id){
+    var q=it[id]||0; if(q<=0) return;
+    btPed+=q; var md=despMedidasProd(id);
+    m3+=q*md.cbm; kg+=q*md.kg; if(!md.cbm||!md.kg) falta=true;
+  });
+  var qd=(qtyDesp===undefined)?despBultosCant(p):qtyDesp;
+  var extra=Math.max(0, qd-btPed), idB=null;
+  if(extra>0){
+    idB=despProdBolsa(p);
+    var mb=idB?despMedidasProd(idB):{cbm:0,kg:0};
+    m3+=extra*mb.cbm; kg+=extra*mb.kg; if(!mb.cbm||!mb.kg) falta=true;
+  }
+  return {m3:Math.round(m3*10000)/10000, kg:Math.round(kg*100)/100, extra:extra, idBolsa:idB, falta:falta};
+}
+function despTxtCarga(m3, kg){
+  return formatearNumeroConMiles(m3||0,2)+' m³ · '+formatearNumeroConMiles(kg||0,1)+' kg';
+}
+// Filas de reportes guardados antes de este cambio no traen m3/kg: se calculan
+function despCargaFila(r){
+  if(r.m3!==undefined) return {m3:r.m3, kg:r.kg||0};
+  var p=DESP.peds.find(function(x){ return despKey(x)===r.k; });
+  if(!p) return {m3:0, kg:0};
+  var c=despCargaPedido(p, r.qty); r.m3=c.m3; r.kg=c.kg; r.bolsaBonif=c.extra;
+  return c;
+}
 function despTieneBulto(p){ return despBultosCant(p)>0; }
 function despUbicCliente(cli){
   var u=ubicacionDeCliente(cli||{});
   return {estado:u.estado||UBIC_SIN, ciudad:u.ciudad||(u.estado?'(Sin ciudad)':UBIC_SIN)};
 }
 function despStats(arr){
-  var b=0, sin=0, m=0;
-  arr.forEach(function(it){ var q=despBultosCant(it.p); b+=q; if(!q) sin++; m+=(it.p.monto||0); });
-  return {pedidos:arr.length, bultos:b, sin:sin, monto:m};
+  var b=0, sin=0, m=0, m3=0, kg=0;
+  arr.forEach(function(it){ var q=despBultosCant(it.p); b+=q; if(!q) sin++; m+=(it.p.monto||0); var c=despCargaPedido(it.p, q); m3+=c.m3; kg+=c.kg; });
+  return {pedidos:arr.length, bultos:b, sin:sin, monto:m, m3:m3, kg:kg};
 }
 function despTxtStats(st, colorSin){
-  return st.pedidos+' pedido'+(st.pedidos!==1?'s':'')+' · <strong>'+st.bultos+' bulto'+(st.bultos!==1?'s':'')+'</strong> · $'+formatearNumeroConMiles(st.monto||0,2)+
+  return st.pedidos+' pedido'+(st.pedidos!==1?'s':'')+' · <strong>'+st.bultos+' bulto'+(st.bultos!==1?'s':'')+'</strong> · $'+formatearNumeroConMiles(st.monto||0,2)+' · '+despTxtCarga(st.m3,st.kg)+
     (st.sin?' · <span style="color:'+colorSin+'">'+st.sin+' sin bultos cargados</span>':'');
 }
 function despBtnTransp(nivel, clave, etiqueta, nombre, heredado, sobreAzul){
@@ -12964,11 +13026,15 @@ function despFilasReporteVivo(){
       transp:tr?tr.nombre:DESP_TRANSP_SIN, transpId:tr?tr.id:'', qty:despBultosCant(p),
       cid:(p.cliente&&p.cliente.id)||'', cnom:(p.cliente&&p.cliente.nombre)||'', fecha:p.fecha||'',
       btosPed:p.bultos||0, monto:Math.round((p.monto||0)*100)/100, desp:!!p.despachado, fdesp:p.fechaDespacho||''};
+  }).map(function(r){
+    var p=DESP.peds.find(function(x){ return despKey(x)===r.k; });
+    var c=p?despCargaPedido(p, r.qty):{m3:0,kg:0,extra:0};
+    r.m3=c.m3; r.kg=c.kg; r.bolsaBonif=c.extra; return r;
   });
 }
 function despArmarReporte(rows){
-  function nuevo(){ return {rows:[], qty:0, monto:0}; }
-  function sumar(x,r){ x.rows.push(r); x.qty+=r.qty; x.monto+=r.monto; }
+  function nuevo(){ return {rows:[], qty:0, monto:0, m3:0, kg:0}; }
+  function sumar(x,r){ var c=despCargaFila(r); x.rows.push(r); x.qty+=r.qty; x.monto+=r.monto; x.m3+=c.m3; x.kg+=c.kg; }
   var tot=nuevo(), est={}, tr={};
   rows.forEach(function(r){
     var E=est[r.estado]||(est[r.estado]=Object.assign(nuevo(),{nombre:r.estado,ciudades:{}}));
@@ -12994,28 +13060,30 @@ function despHtmlReportePantalla(R, meta, opt){
     '<div><b>Transporte</b>'+escUbic(meta.transpFiltro||'Todos')+'</div>'+
     (meta.creado?'<div class="rp-gen">Generado: '+escUbic(despFmtFechaHora(new Date(meta.creado)))+(meta.por?' por '+escUbic(meta.por):'')+'</div>':'')+'</div>';
   if(!R.tot.rows.length) return h+'<div class="rp-empty">No hay pedidos con bultos cargados para este filtro</div>';
-  h+='<div class="dsp-stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">'+
+  h+='<div class="dsp-stats" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">'+
     '<div class="dsp-stat"><div class="n">'+R.tot.rows.length+'</div><div class="l">Pedidos</div></div>'+
     '<div class="dsp-stat"><div class="n">'+R.tot.qty+'</div><div class="l">Bultos</div></div>'+
-    '<div class="dsp-stat"><div class="n">$'+formatearNumeroConMiles(R.tot.monto,2)+'</div><div class="l">Monto</div></div></div>';
+    '<div class="dsp-stat"><div class="n">$'+formatearNumeroConMiles(R.tot.monto,2)+'</div><div class="l">Monto</div></div>'+
+    '<div class="dsp-stat"><div class="n">'+formatearNumeroConMiles(R.tot.m3,2)+'</div><div class="l">m³</div></div>'+
+    '<div class="dsp-stat"><div class="n">'+formatearNumeroConMiles(R.tot.kg,1)+'</div><div class="l">Peso kg</div></div></div>';
   var nT=Object.keys(R.porTransp).sort(despOrdenTransp);
   h+='<div class="rp-box"><div class="dsp-grp-t" style="margin-bottom:4px">Resumen por transporte</div>'+
-    nT.map(function(n){ var x=R.porTransp[n]; return '<div class="rp-trow"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+'</span></div>'; }).join('')+
-    (nT.length>1?'<div class="rp-trow" style="font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>':'')+'</div>';
+    nT.map(function(n){ var x=R.porTransp[n]; return '<div class="rp-trow"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+' · '+despTxtCarga(x.m3,x.kg)+'</span></div>'; }).join('')+
+    (nT.length>1?'<div class="rp-trow" style="font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+' · '+despTxtCarga(R.tot.m3,R.tot.kg)+'</span></div>':'')+'</div>';
   R.estados.forEach(function(E){
-    h+='<div class="dsp-estado" style="margin-top:14px"><div><div class="nm">'+escUbic(E.nombre)+'</div><div class="mt">'+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+'</div></div></div>';
+    h+='<div class="dsp-estado" style="margin-top:14px"><div><div class="nm">'+escUbic(E.nombre)+'</div><div class="mt">'+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+' · '+despTxtCarga(E.m3,E.kg)+'</div></div></div>';
     E.lstCiudades.forEach(function(C){
-      h+='<div class="dsp-ciudad"><div><div class="nm">'+escUbic(C.nombre)+'</div><div class="mt">'+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+'</div></div></div>';
+      h+='<div class="dsp-ciudad"><div><div class="nm">'+escUbic(C.nombre)+'</div><div class="mt">'+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+' · '+despTxtCarga(C.m3,C.kg)+'</div></div></div>';
       C.rows.forEach(function(r){
         var chk=opt.chk?(r.desp?'<input type="checkbox" disabled>':'<input type="checkbox" data-k="'+escUbic(r.k)+'" '+(DESPREP.sel&&DESPREP.sel[r.k]?'checked':'')+' onchange="despRepToggle(this)">'):'';
         h+='<div class="rp-row'+(opt.chk?' chk':'')+'">'+chk+
           '<div class="rp-qty"><b>'+r.qty+'</b><small>bulto'+(r.qty!==1?'s':'')+'</small></div>'+
-          '<div style="min-width:0"><div class="dsp-nm">'+escUbic(r.cnom)+'</div><div class="dsp-meta">Cod '+escUbic(r.cid)+' · VEND '+escUbic(r.vend)+' · 🚚 '+escUbic(r.transp)+'</div></div>'+
+          '<div style="min-width:0"><div class="dsp-nm">'+escUbic(r.cnom)+'</div><div class="dsp-meta">Cod '+escUbic(r.cid)+' · VEND '+escUbic(r.vend)+' · 🚚 '+escUbic(r.transp)+'</div><div class="dsp-meta">📦 '+despTxtCarga(r.m3,r.kg)+(r.bolsaBonif?' (incl. '+r.bolsaBonif+' bto bolsa bonif.)':'')+'</div></div>'+
           '<div class="rp-r"><span>'+escUbic(r.fecha)+'</span><span class="mon">$'+formatearNumeroConMiles(r.monto,2)+'</span>'+(r.desp?'<span class="dsp-badge ok">Despachado</span>':'<span class="dsp-badge pen">Pendiente</span>')+'</div></div>';
       });
     });
   });
-  h+='<div class="rp-tot"><span>TOTAL</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>';
+  h+='<div class="rp-tot"><span>TOTAL</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+' · '+despTxtCarga(R.tot.m3,R.tot.kg)+'</span></div>';
   return h;
 }
 function despHtmlReporte(R, meta, modo){
@@ -13029,21 +13097,21 @@ function despHtmlReporte(R, meta, modo){
   h+='<div style="font-size:12px;color:'+sub+';margin-bottom:6px">Periodo: '+escUbic(meta.desde||'inicio')+' al '+escUbic(meta.hasta||'hoy')+' — '+escUbic(meta.filtro||'')+' — Transporte: '+escUbic(meta.transpFiltro||'Todos')+
     (meta.creado?'<br>Generado: '+escUbic(despFmtFechaHora(new Date(meta.creado)))+(meta.por?' por '+escUbic(meta.por):''):'')+'</div>';
   if(!R.tot.rows.length) return h+'<div style="color:#aaa;font-size:13px;text-align:center;padding:16px">No hay pedidos con bultos cargados para este filtro</div>';
-  h+='<div style="font-size:13px;font-weight:700;margin-bottom:8px">TOTAL: '+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</div>';
+  h+='<div style="font-size:13px;font-weight:700;margin-bottom:8px">TOTAL: '+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+' · '+despTxtCarga(R.tot.m3,R.tot.kg)+'</div>';
   var nT=Object.keys(R.porTransp).sort(despOrdenTransp);
   h+='<div style="border:1px solid '+(imp?'#000':'var(--borde)')+';border-radius:'+(imp?'0':'8px')+';padding:6px 10px;margin-bottom:6px"><div style="font-size:12px;font-weight:700;margin-bottom:3px">Resumen por transporte</div>'+
-    nT.map(function(n){ var x=R.porTransp[n]; return '<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+'</span></div>'; }).join('')+
-    (nT.length>1?'<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px;border-top:1px solid #000;margin-top:3px;padding-top:3px;font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>':'')+'</div>';
+    nT.map(function(n){ var x=R.porTransp[n]; return '<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px"><span>🚚 '+escUbic(n)+'</span><span>'+x.rows.length+' pedido(s) · <strong>'+despTxtBultos(x.qty)+'</strong> · $'+formatearNumeroConMiles(x.monto,2)+' · '+despTxtCarga(x.m3,x.kg)+'</span></div>'; }).join('')+
+    (nT.length>1?'<div style="font-size:12px;display:flex;justify-content:space-between;gap:8px;border-top:1px solid #000;margin-top:3px;padding-top:3px;font-weight:700"><span>Total</span><span>'+R.tot.rows.length+' pedido(s) · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+' · '+despTxtCarga(R.tot.m3,R.tot.kg)+'</span></div>':'')+'</div>';
   R.estados.forEach(function(E){
-    h+='<div style="'+estHdr+'" class="estado">'+escUbic(E.nombre)+' <span style="font-weight:400">— '+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+'</span></div>';
+    h+='<div style="'+estHdr+'" class="estado">'+escUbic(E.nombre)+' <span style="font-weight:400">— '+E.rows.length+' pedido(s) · <strong>'+despTxtBultos(E.qty)+'</strong> · $'+formatearNumeroConMiles(E.monto,2)+' · '+despTxtCarga(E.m3,E.kg)+'</span></div>';
     E.lstCiudades.forEach(function(C){
-      h+='<div style="'+ciuHdr+'">'+escUbic(C.nombre)+' <span style="font-weight:400;color:'+sub+'">— '+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+'</span></div>'+
+      h+='<div style="'+ciuHdr+'">'+escUbic(C.nombre)+' <span style="font-weight:400;color:'+sub+'">— '+C.rows.length+' pedido(s) · <strong>'+despTxtBultos(C.qty)+'</strong> · $'+formatearNumeroConMiles(C.monto,2)+' · '+despTxtCarga(C.m3,C.kg)+'</span></div>'+
         '<table style="width:100%;border-collapse:collapse;font-size:11px">';
       C.rows.forEach(function(r){
         h+='<tr style="border-top:1px solid '+brd+'">'+
           (imp?'<td style="padding:3px 4px;width:16px">☐</td>':'')+
           '<td style="padding:3px 4px;font-weight:700;white-space:nowrap;font-size:13px">'+r.qty+'</td>'+
-          '<td style="padding:3px 4px">'+escUbic(r.cnom)+'<div style="color:'+(imp?'#333':'#888')+'">Cod '+escUbic(r.cid)+' · VEND '+escUbic(r.vend)+'</div><div style="color:'+(imp?'#000':'#1B2A6B')+'">🚚 '+escUbic(r.transp)+'</div></td>'+
+          '<td style="padding:3px 4px">'+escUbic(r.cnom)+'<div style="color:'+(imp?'#333':'#888')+'">Cod '+escUbic(r.cid)+' · VEND '+escUbic(r.vend)+' · '+despTxtCarga(r.m3,r.kg)+(r.bolsaBonif?' (incl. '+r.bolsaBonif+' bto bolsa bonif.)':'')+'</div><div style="color:'+(imp?'#000':'#1B2A6B')+'">🚚 '+escUbic(r.transp)+'</div></td>'+
           '<td style="padding:3px 4px;white-space:nowrap">'+escUbic(r.fecha)+'</td>'+
           '<td style="padding:3px 4px;text-align:right;white-space:nowrap">$'+formatearNumeroConMiles(r.monto,2)+'</td>'+
           '<td style="padding:3px 4px">'+(r.desp?'<span style="'+(imp?'font-weight:700':'color:#1E7B4F;font-weight:700')+'">Despachado</span>':'<span style="'+(imp?'':'color:#856404')+'">Pendiente</span>')+'</td></tr>';
@@ -13051,7 +13119,7 @@ function despHtmlReporte(R, meta, modo){
       h+='</table>';
     });
   });
-  h+='<div style="border:1.5px solid #000;background:#e6e6e6;font-size:13px;font-weight:700;padding:6px 8px;margin-top:14px;display:flex;justify-content:space-between;gap:8px"><span>TOTAL GENERAL</span><span>'+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+'</span></div>';
+  h+='<div style="border:1.5px solid #000;background:#e6e6e6;font-size:13px;font-weight:700;padding:6px 8px;margin-top:14px;display:flex;justify-content:space-between;gap:8px"><span>TOTAL GENERAL</span><span>'+R.tot.rows.length+' pedido'+(R.tot.rows.length!==1?'s':'')+' · '+despTxtBultos(R.tot.qty)+' · $'+formatearNumeroConMiles(R.tot.monto,2)+' · '+despTxtCarga(R.tot.m3,R.tot.kg)+'</span></div>';
   return h;
 }
 function despSelectTranspReporte(){
@@ -13229,24 +13297,25 @@ function despReporteExcel(){
   var R=despArmarReporte(despRowsVisibles()), meta=DESPREP.meta;
   if(!R.tot.rows.length){ toast('No hay datos para exportar'); return; }
   var per='Periodo: '+(meta.desde||'inicio')+' al '+(meta.hasta||'hoy')+' — '+(meta.filtro||'')+' — Transporte: '+(meta.transpFiltro||'Todos');
-  var resumen=[[meta.nombre||'Despacho - Bultos por Estado y Ciudad'],[per],[],['Estado','Ciudad','Pedidos','Bultos','Transporte(s)','Monto $']];
-  var detalle=[['Estado','Ciudad','Bultos','Transporte','Fecha pedido','Cod. cliente','Cliente','Vendedor','Bultos del pedido','Monto $','Estado de despacho']];
-  var porT=[['Resumen por transporte'],[per],[],['Transporte','Pedidos','Bultos','Monto $']];
-  Object.keys(R.porTransp).sort(despOrdenTransp).forEach(function(n){ var x=R.porTransp[n]; porT.push([n,x.rows.length,x.qty,Math.round(x.monto*100)/100]); });
-  porT.push(['TOTAL',R.tot.rows.length,R.tot.qty,Math.round(R.tot.monto*100)/100]);
+  var r2=function(v){ return Math.round((v||0)*100)/100; }, r4=function(v){ return Math.round((v||0)*10000)/10000; };
+  var resumen=[[meta.nombre||'Despacho - Bultos por Estado y Ciudad'],[per],[],['Estado','Ciudad','Pedidos','Bultos','Transporte(s)','Monto $','m3','Peso kg']];
+  var detalle=[['Estado','Ciudad','Bultos','Transporte','Fecha pedido','Cod. cliente','Cliente','Vendedor','Bultos del pedido','Bultos bolsa bonificacion','Monto $','m3','Peso kg','Estado de despacho']];
+  var porT=[['Resumen por transporte'],[per],[],['Transporte','Pedidos','Bultos','Monto $','m3','Peso kg']];
+  Object.keys(R.porTransp).sort(despOrdenTransp).forEach(function(n){ var x=R.porTransp[n]; porT.push([n,x.rows.length,x.qty,r2(x.monto),r4(x.m3),r2(x.kg)]); });
+  porT.push(['TOTAL',R.tot.rows.length,R.tot.qty,r2(R.tot.monto),r4(R.tot.m3),r2(R.tot.kg)]);
   R.estados.forEach(function(E){
-    resumen.push([E.nombre,'(TOTAL ESTADO)',E.rows.length,E.qty,'',Math.round(E.monto*100)/100]);
+    resumen.push([E.nombre,'(TOTAL ESTADO)',E.rows.length,E.qty,'',r2(E.monto),r4(E.m3),r2(E.kg)]);
     E.lstCiudades.forEach(function(C){
       var trs={}; C.rows.forEach(function(r){ trs[r.transp]=true; });
-      resumen.push([E.nombre,C.nombre,C.rows.length,C.qty,Object.keys(trs).join(', '),Math.round(C.monto*100)/100]);
-      C.rows.forEach(function(r){ detalle.push([E.nombre,C.nombre,r.qty,r.transp,r.fecha,r.cid,r.cnom,r.vend,r.btosPed,r.monto,r.desp?'Despachado':'Pendiente']); });
+      resumen.push([E.nombre,C.nombre,C.rows.length,C.qty,Object.keys(trs).join(', '),r2(C.monto),r4(C.m3),r2(C.kg)]);
+      C.rows.forEach(function(r){ detalle.push([E.nombre,C.nombre,r.qty,r.transp,r.fecha,r.cid,r.cnom,r.vend,r.btosPed,r.bolsaBonif||0,r.monto,r4(r.m3),r2(r.kg),r.desp?'Despachado':'Pendiente']); });
     });
   });
-  resumen.push(['TOTAL','',R.tot.rows.length,R.tot.qty,'',Math.round(R.tot.monto*100)/100]);
+  resumen.push(['TOTAL','',R.tot.rows.length,R.tot.qty,'',r2(R.tot.monto),r4(R.tot.m3),r2(R.tot.kg)]);
   var wb=XLSX.utils.book_new(), w1=XLSX.utils.aoa_to_sheet(resumen), w2=XLSX.utils.aoa_to_sheet(detalle), w3=XLSX.utils.aoa_to_sheet(porT);
-  w1['!cols']=[{wch:20},{wch:26},{wch:9},{wch:9},{wch:30},{wch:13}];
-  w2['!cols']=[{wch:20},{wch:24},{wch:8},{wch:22},{wch:12},{wch:10},{wch:38},{wch:9},{wch:12},{wch:12},{wch:14}];
-  w3['!cols']=[{wch:28},{wch:9},{wch:9},{wch:13}];
+  w1['!cols']=[{wch:20},{wch:26},{wch:9},{wch:9},{wch:30},{wch:13},{wch:9},{wch:10}];
+  w2['!cols']=[{wch:20},{wch:24},{wch:8},{wch:22},{wch:12},{wch:10},{wch:38},{wch:9},{wch:12},{wch:12},{wch:12},{wch:9},{wch:10},{wch:14}];
+  w3['!cols']=[{wch:28},{wch:9},{wch:9},{wch:13},{wch:9},{wch:10}];
   XLSX.utils.book_append_sheet(wb,w1,'Resumen');
   XLSX.utils.book_append_sheet(wb,w2,'Detalle');
   XLSX.utils.book_append_sheet(wb,w3,'Por transporte');
@@ -15742,6 +15811,7 @@ function abrirNuevoProducto(){
   document.getElementById('productoTipo').value='';
   document.getElementById('productoUniVenta').value='1';
   document.getElementById('productoCbm').value='';
+  document.getElementById('productoPeso').value='';
   document.getElementById('productoLargo').value='';
   document.getElementById('productoAncho').value='';
   document.getElementById('productoAlto').value='';
@@ -15770,6 +15840,7 @@ function editarProducto(id){
   document.getElementById('productoTipo').value=p.tipo||'';
   document.getElementById('productoUniVenta').value=p.uni_venta;
   document.getElementById('productoCbm').value=p.cbmCaja||'';
+  document.getElementById('productoPeso').value=p.pesoCaja||'';
   document.getElementById('productoLargo').value=p.medLargo||'';
   document.getElementById('productoAncho').value=p.medAncho||'';
   document.getElementById('productoAlto').value=p.medAlto||'';
@@ -15809,6 +15880,7 @@ function guardarProducto(){
   }
   var uniVenta=parseInt(document.getElementById('productoUniVenta').value,10)||1;
   var cbmCaja=parseFloat(document.getElementById('productoCbm').value)||0;
+  var pesoCaja=parseFloat(document.getElementById('productoPeso').value)||0;
   var medLargo=parseFloat(document.getElementById('productoLargo').value)||0;
   var medAncho=parseFloat(document.getElementById('productoAncho').value)||0;
   var medAlto=parseFloat(document.getElementById('productoAlto').value)||0;
@@ -15830,7 +15902,7 @@ function guardarProducto(){
     var existente=PRODUCTOS.find(function(x){return x.id===codigo;});
     if(existente){
       existente.nombre=nombre; existente.sabor=sabor; existente.tipo=tipo;
-      existente.uni_venta=uniVenta; existente.cbmCaja=cbmCaja; existente.precio1=p1; existente.precio2=p2;
+      existente.uni_venta=uniVenta; existente.cbmCaja=cbmCaja; existente.pesoCaja=pesoCaja; existente.precio1=p1; existente.precio2=p2;
       existente.medLargo=medLargo; existente.medAncho=medAncho; existente.medAlto=medAlto; existente.medUnidad=medUnidad;
       existente.precio3=p3; existente.precio4=p4; existente.precio5=p5;
       existente.activo=activo;
@@ -15841,7 +15913,7 @@ function guardarProducto(){
         nombre:nombre, sabor:sabor, tipo:tipo,
         color:colorAutoParaProducto(PRODUCTOS.length),
         precio1:p1, precio2:p2, precio3:p3, precio4:p4, precio5:p5,
-        stock:0, stock_und:0, uni_venta:uniVenta, cbmCaja:cbmCaja,
+        stock:0, stock_und:0, uni_venta:uniVenta, cbmCaja:cbmCaja, pesoCaja:pesoCaja,
         medLargo:medLargo, medAncho:medAncho, medAlto:medAlto, medUnidad:medUnidad,
         activo:activo, fotoUrl:fotoUrl||''
       });
@@ -24721,7 +24793,7 @@ function cerrarSesion(){
 // archivo version.json con el mismo numero que APP_VERSION. Al abrir la app
 // y al cerrar sesion (pantalla de PIN, sin trabajo en curso) se compara: si
 // el publicado es distinto, la app se recarga sola con la version nueva.
-var APP_VERSION='2026-12-13-1730';
+var APP_VERSION='2026-12-14-2330';
 function revisarVersionApp(){
   try{
     if(typeof fetch!=='function') return;
